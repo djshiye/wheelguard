@@ -7,7 +7,7 @@
 %global __brp_python_bytecompile %{nil}
 
 Name:           wheelguard
-Version:        1.13.2
+Version:        1.14.0
 # CI appends .<commit count> so every build from main is a newer release.
 Release:        1%{?release_suffix}%{?dist}
 Summary:        Scroll bounce filter, advanced mouse settings and Glorious keyboard controls
@@ -144,6 +144,11 @@ fi
 %{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-djshiye-%{name}
 
 %changelog
+* Thu Dec 03 2026 Dino Klisura <115914552+djshiye@users.noreply.github.com> - 1.14.0-1
+- The panel icon keeps the same size when you hover it, so the icons around it no longer move
+- Resting the pointer on the panel icon shows the mouse battery in a small tooltip under it
+- New setting: "Battery % next to the panel icon" shows the battery beside the icon all the time, at a fixed width (off by default)
+
 * Fri Nov 27 2026 Dino Klisura <115914552+djshiye@users.noreply.github.com> - 1.13.2-1
 - Fix: with the Double-click fix on, letting go just before the Click-Lock hold time could still start Click-Lock (in Hold mode the button stayed down)
 - Fix: settings are never written to a different mouse than the one the Mouse page showed

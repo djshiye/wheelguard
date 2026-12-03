@@ -114,6 +114,21 @@ class ServiceTests(unittest.TestCase):
         pump()
         self.assertEqual(len(self.sent), 1)
 
+    def test_panel_battery_follows_the_app_setting(self):
+        from wheelguard.gui.appsettings import AppSettings
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = AppSettings(os.path.join(tmp, "app.json"))
+            self.assertFalse(self.svc.current()["PanelBattery"])       # off until the app says otherwise
+            self.svc.attach(self.d, self.m)
+            self.svc.attach_settings(settings)
+            self.assertFalse(self.svc.current()["PanelBattery"])       # off by default
+            self.sent.clear()
+            settings.setPanelBattery(True)
+            pump()
+            self.assertEqual(len(self.sent), 1)
+            self.assertTrue(self.sent[0]["PanelBattery"])
+            self.assertIn("PanelBattery", service.PROPERTIES)
+
     def test_commands_are_routed(self):
         self.svc.attach(self.d, self.m)
         self.svc.set_active_stage(0)

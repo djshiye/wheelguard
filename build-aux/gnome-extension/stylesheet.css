@@ -314,8 +314,16 @@
   border: 1px solid #1B1D24;
   margin: 1px 0 0 0; }
 
-/* Battery percentage shown beside the panel icon on hover */
-.wg-hover-label {
-  margin-left: 5px;
+/* Opt-in battery percentage beside the panel icon: always shown while switched on, one fixed width
+   (room for "100%") so nothing in the panel moves when the number changes */
+.wg-panel-percent {
+  margin-left: 6px;
   font-size: 13px;
-  font-weight: 600; }
+  min-width: 3.1em; }
+.wg-panel-percent-text {
+  font-weight: 600;
+  font-feature-settings: "tnum"; }
+
+/* Hover tooltip under the panel icon (sits over the windows, never moves the panel) */
+.wg-tooltip {
+  font-weight: normal; }

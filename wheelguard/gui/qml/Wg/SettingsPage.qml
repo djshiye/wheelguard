@@ -144,6 +144,15 @@ WgScrollPage {
             onToggled: (value) => appSettings.setBatteryAlerts(value)
         }
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
+        WgToggleRow {
+            Layout.topMargin: 0
+            Layout.bottomMargin: 0
+            title: "Battery % next to the panel icon"
+            description: "Always show the mouse battery beside the Wheelguard icon in the top bar. Otherwise it shows when you rest the pointer on the icon, and in its menu."
+            checked: appSettings.panelBattery
+            onToggled: (value) => appSettings.setPanelBattery(value)
+        }
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
         ActionRow {
             visible: shortcuts.available
             title: "Keyboard shortcuts"

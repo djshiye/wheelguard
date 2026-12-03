@@ -28,6 +28,8 @@ const STEAM_CLASS_RE = /^steam_app_\d+$/;   // a Steam game's window class
 // The same shape the app accepts for an app id: letters, digits and . _ + - with spaces inside.
 const WINDOW_CLASS_RE = /^[A-Za-z0-9_](?:[A-Za-z0-9._+ -]*[A-Za-z0-9._+-])?$/;
 const MAX_APP_ID = 200;                  // longer ids are not sent (the app would refuse them anyway)
+const TOOLTIP_DELAY_MS = 500;            // a pointer passing over the icon on its way elsewhere shows nothing
+const TOOLTIP_GAP_PX = 6;                // between the bottom of the panel button and the tooltip
 
 // Click-Lock hold-time slider: 1 to 15 s in half-second steps (wheelguard/gui/protocol.py, CLICKLOCK_MS_*).
 const CLICKLOCK_MIN_MS = 1000;
@@ -60,7 +62,7 @@ const EMPTY_STATE = {
     StatusLabel: 'Connecting…', StatusTone: 'muted', ProtectionDetail: '', BatteryNote: 'Mouse not connected',
     ClickLockEnabled: false, ClickLockMs: 5000, ClickLockActive: false, ClickLockDetail: 'Off',
     ClickLockMode: 'repeat', BatteryLow: false, OfflineNote: 'Mouse asleep or not connected',
-    ProfilesEnabled: false, ActiveProfile: '',
+    ProfilesEnabled: false, ActiveProfile: '', PanelBattery: false,
 };
 
 function msToFraction(ms) {
@@ -123,6 +125,8 @@ class WheelguardIndicator extends PanelMenu.Button {
         this._clickLockSending = false;     // the slider shows the user's value until the app confirms it
         this._sliderDragging = false;
         this._settingSlider = false;
+        this._panelBattery = false;         // the app's "battery % next to the icon" switch, kept while the app is away
+        this._tooltipTimeout = 0;
         this._cancellable = new Gio.Cancellable();
 
         this._icon = new St.Icon({
@@ -135,14 +139,21 @@ class WheelguardIndicator extends PanelMenu.Button {
         this._lowDot = new St.Widget({style_class: 'wg-low-dot', visible: false, x_expand: true, y_expand: true,
             x_align: Clutter.ActorAlign.END, y_align: Clutter.ActorAlign.START});
         iconBox.add_child(this._lowDot);
-        // On hover (menu closed) the battery percentage shows next to the icon: shell panel buttons have no tooltips.
-        this._hoverLabel = new St.Label({style_class: 'wg-hover-label', visible: false,
+        // Opt-in (app Settings): the battery percentage always beside the icon. It never appears or goes on
+        // hover, and it has a fixed width, so the icons around it never move.
+        this._percentLabel = new St.Label({style_class: 'wg-panel-percent-text', y_align: Clutter.ActorAlign.CENTER});
+        this._percentBox = new St.BoxLayout({style_class: 'wg-panel-percent', visible: false,
             y_align: Clutter.ActorAlign.CENTER});
+        this._percentBox.add_child(this._percentLabel);
         const panelRow = new St.BoxLayout({y_align: Clutter.ActorAlign.CENTER});
         panelRow.add_child(iconBox);
-        panelRow.add_child(this._hoverLabel);
+        panelRow.add_child(this._percentBox);
         this.add_child(panelRow);
-        this.connect('notify::hover', () => this._updateHover());
+        // Shell panel buttons have no tooltips, so this is a floating one in the style of the dash's app
+        // names: it sits over the windows below the panel and never changes the panel's layout.
+        this._tooltip = new St.Label({style_class: 'dash-label wg-tooltip', visible: false});
+        Main.uiGroup.add_child(this._tooltip);
+        this.connect('notify::hover', () => this._hoverChanged());
 
         this.menu.actor.add_style_class_name('wg-boxpointer');
         this.menu.box.add_style_class_name('wg-menu');
@@ -153,7 +164,7 @@ class WheelguardIndicator extends PanelMenu.Button {
         this._applyScheme();
 
         this.menu.connect('open-state-changed', (_menu, open) => {
-            this._updateHover();
+            this._hideTooltip();
             if (open && this._proxy)
                 this._proxy.RefreshRemote(() => {});          // fire and forget: the signal brings the result
         });
@@ -444,13 +455,80 @@ class WheelguardIndicator extends PanelMenu.Button {
         this._asleepGlyph.queue_repaint();
     }
 
-    // Percentage beside the panel icon while hovering it (and the same words for screen readers).
-    _updateHover() {
+    // ------------------------------------------------------------------ battery in the panel
+    _batteryKnown() {
         const s = this._state;
-        const known = this._running && s.DaemonState === 'running' && s.Online && s.Battery >= 0;
-        this._hoverLabel.text = known ? `${s.Battery}%` : '';
-        this._hoverLabel.visible = known && this.hover && !this.menu.isOpen;
-        this.accessible_name = known ? `Wheelguard, mouse battery ${s.Battery}%` : 'Wheelguard';
+        return this._running && s.DaemonState === 'running' && s.Online && s.Battery >= 0;
+    }
+
+    _tooltipText() {
+        if (!this._batteryKnown())
+            return '';
+        const s = this._state;
+        return s.Charging ? `Mouse battery ${s.Battery}%, charging` : `Mouse battery ${s.Battery}%`;
+    }
+
+    // The always-on percentage (when switched on) and the words screen readers hear.
+    _updatePanelBattery() {
+        const known = this._batteryKnown();
+        if (this._running)
+            this._panelBattery = Boolean(this._state.PanelBattery);
+        // While the switch is on the label stays put, with a dash when there is no reading, so the
+        // width never changes as the mouse sleeps or wakes.
+        this._percentBox.visible = this._panelBattery;
+        this._percentLabel.text = known ? `${this._state.Battery}%` : '—';
+        this.accessible_name = known ? `Wheelguard, mouse battery ${this._state.Battery}%` : 'Wheelguard';
+        if (this._tooltip?.visible) {
+            const text = this._tooltipText();
+            if (text)
+                this._tooltip.text = text;
+            else
+                this._hideTooltip();
+        }
+    }
+
+    _hoverChanged() {
+        if (this.hover && !this.menu.isOpen) {
+            if (!this._tooltipTimeout && !this._tooltip.visible) {
+                this._tooltipTimeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, TOOLTIP_DELAY_MS, () => {
+                    this._tooltipTimeout = 0;
+                    this._showTooltip();
+                    return GLib.SOURCE_REMOVE;
+                });
+            }
+        } else {
+            this._hideTooltip();
+        }
+    }
+
+    _showTooltip() {
+        const text = this._tooltipText();
+        if (!text || !this.hover || this.menu.isOpen || this._destroyed)
+            return;
+        this._tooltip.text = text;
+        this._tooltip.opacity = 0;
+        this._tooltip.show();
+        // Centred under the button, kept on the button's monitor.
+        const [bx, by] = this.get_transformed_position();
+        const [bw, bh] = this.get_transformed_size();
+        const [, tw] = this._tooltip.get_preferred_width(-1);
+        const monitor = Main.layoutManager.findMonitorForActor(this) ?? Main.layoutManager.primaryMonitor;
+        let x = Math.round(bx + (bw - tw) / 2);
+        if (monitor)
+            x = Math.max(monitor.x + 4, Math.min(x, monitor.x + monitor.width - tw - 4));
+        this._tooltip.set_position(x, Math.round(by + bh + TOOLTIP_GAP_PX));
+        this._tooltip.ease({opacity: 255, duration: 120, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
+    }
+
+    _hideTooltip() {
+        if (this._tooltipTimeout) {
+            GLib.source_remove(this._tooltipTimeout);
+            this._tooltipTimeout = 0;
+        }
+        if (this._tooltip?.visible) {
+            this._tooltip.remove_all_transitions();
+            this._tooltip.hide();
+        }
     }
 
     // ------------------------------------------------------------------ rendering the cached state
@@ -459,7 +537,7 @@ class WheelguardIndicator extends PanelMenu.Button {
         const running = this._running;
         this._icon.opacity = running ? 255 : 110;
         this._lowDot.visible = running && s.BatteryLow;
-        this._updateHover();
+        this._updatePanelBattery();
         this._body.visible = running;
         this._offline.visible = !running;
 
@@ -824,6 +902,9 @@ class WheelguardIndicator extends PanelMenu.Button {
         this._clearStartTimeout();
         this._clearClickLockTimeout();
         this._clearFocusTimeout();
+        this._hideTooltip();
+        this._tooltip.destroy();
+        this._tooltip = null;
         if (this._focusId)
             global.display.disconnect(this._focusId);
         this._focusId = 0;

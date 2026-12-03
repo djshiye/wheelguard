@@ -34,8 +34,9 @@ PROPS_IFACE = "org.freedesktop.DBus.Properties"
 PROPERTIES = ("Online", "Battery", "Charging", "StageLabels", "ActiveStage", "StageReason",
               "ProtectionEnabled", "DaemonState", "Preset", "Dropped",
               "ClickLockEnabled", "ClickLockMs", "ClickLockActive", "ClickLockMode", "BatteryLow",
-              "ProfilesEnabled", "ActiveProfile")
-IDLE_STATE = {**traymodel.state_dict(traymodel.TrayState()), "ProfilesEnabled": False, "ActiveProfile": ""}
+              "ProfilesEnabled", "ActiveProfile", "PanelBattery")
+IDLE_STATE = {**traymodel.state_dict(traymodel.TrayState()), "ProfilesEnabled": False, "ActiveProfile": "",
+              "PanelBattery": False}
 
 
 def claim(bus: Optional[QDBusConnection] = None) -> bool:
@@ -69,7 +70,7 @@ class Service(QObject):
     def __init__(self, parent=None, bus: Optional[QDBusConnection] = None):
         super().__init__(parent)
         self._bus = bus
-        self._daemon = self._mouse = self._profiles = None
+        self._daemon = self._mouse = self._profiles = self._settings = None
         self.pending_show = False           # ShowWindow arrived before the window existed
         self._attached = False
         self._registered = False            # only an exported object may emit PropertiesChanged
@@ -100,6 +101,12 @@ class Service(QObject):
         ctrl.changed.connect(self._timer.start)
         self.publish()
 
+    def attach_settings(self, settings):
+        """The app's own settings: the panel icon reads "show the battery % beside me" from here."""
+        self._settings = settings
+        settings.changed.connect(self._timer.start)
+        self.publish()
+
     # ---- state
     def current(self) -> Dict[str, object]:
         return dict(self._state)
@@ -112,6 +119,7 @@ class Service(QObject):
         p = self._profiles
         new["ProfilesEnabled"] = bool(p is not None and p.enabled)
         new["ActiveProfile"] = str(p.activeName) if p is not None and p.enabled else ""
+        new["PanelBattery"] = bool(self._settings is not None and self._settings.panelBattery)
         changed = {k: v for k, v in new.items() if self._state.get(k) != v}
         if not changed:
             return
@@ -272,3 +280,4 @@ class Adaptor(QDBusAbstractAdaptor):
     BatteryLow = _prop("BatteryLow", bool)
     ProfilesEnabled = _prop("ProfilesEnabled", bool)
     ActiveProfile = _prop("ActiveProfile", str)
+    PanelBattery = _prop("PanelBattery", bool)

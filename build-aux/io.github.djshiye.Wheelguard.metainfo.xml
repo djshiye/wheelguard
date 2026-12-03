@@ -38,6 +38,15 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="1.14.0" date="2026-12-03">
+      <description>
+        <ul>
+          <li>The panel icon keeps the same size when you hover it, so the icons around it no longer move</li>
+          <li>Resting the pointer on the panel icon shows the mouse battery in a small tooltip under it</li>
+          <li>New setting: show the battery percentage beside the panel icon all the time, at a fixed width (off by default)</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.13.2" date="2026-11-27">
       <description>
         <ul>
