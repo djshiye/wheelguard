@@ -238,6 +238,7 @@ def main(argv=None):
     if svc is not None:
         svc.attach(daemon, view)
         svc.attach_profiles(profile_ctl)
+        svc.attach_settings(app_settings)
         svc.focusChanged.connect(profile_ctl.focusChanged)
         svc.showRequested.connect(shell.showMain)
         from .screenlock import ScreenLockWatcher

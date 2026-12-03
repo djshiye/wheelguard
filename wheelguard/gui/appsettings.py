@@ -1,5 +1,6 @@
 """Wheelguard's own app settings (not the daemon's config and not GNOME's): a small JSON file in
-~/.config/wheelguard. Holds the low-battery alert switch, the per-game profiles switch and the first-run welcome
+~/.config/wheelguard. Holds the low-battery alert switch, the per-game profiles switch, the "battery % next to the
+panel icon" switch and the first-run welcome
 flag (not set again for someone upgrading, who already has a config.json there)."""
 import json
 import os
@@ -10,7 +11,8 @@ from typing import Dict, Optional
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
 FILE = "app.json"
-DEFAULTS: Dict[str, bool] = {"battery_alerts": True, "welcome_seen": False, "profiles_enabled": False}
+DEFAULTS: Dict[str, bool] = {"battery_alerts": True, "welcome_seen": False, "profiles_enabled": False,
+                            "panel_battery": False}
 
 
 def config_dir() -> Path:
@@ -77,6 +79,10 @@ class AppSettings(QObject):
     def setProfilesEnabled(self, on: bool):
         self._set("profiles_enabled", bool(on))
 
+    @Slot(bool)
+    def setPanelBattery(self, on: bool):
+        self._set("panel_battery", bool(on))
+
     @Slot()
     def finishWelcome(self):
         self._set("welcome_seen", True)
@@ -87,4 +93,5 @@ class AppSettings(QObject):
 
     batteryAlerts = Property(bool, lambda s: s._v["battery_alerts"], notify=changed)
     profilesEnabled = Property(bool, lambda s: s._v["profiles_enabled"], notify=changed)
+    panelBattery = Property(bool, lambda s: s._v["panel_battery"], notify=changed)
     welcomeSeen = Property(bool, lambda s: s._v["welcome_seen"] or not s._welcome_enabled, notify=changed)
