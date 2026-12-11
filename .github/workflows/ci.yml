@@ -1,8 +1,11 @@
 name: Wheelguard CI
 
-# Every push and pull request builds and tests one noarch RPM on the oldest
-# supported Fedora. It installs under /usr/share/wheelguard and runs on any
-# Python 3, so the same package serves every Fedora release.
+# Every push and pull request builds and tests one RPM on the oldest supported
+# Fedora. The app installs under /usr/share/wheelguard and runs on any Python 3,
+# and the service is a Rust program built from the vendored crates in rust/, so
+# the same package serves every Fedora release. The Rust service is also built
+# and tested with Ubuntu 26.04's and Arch's own Rust, and its crates are checked
+# for known vulnerabilities and licences.
 # Pushes to main also sign it, commit the signed DNF repository to the
 # gh-pages branch (served by GitHub Pages) and install it from there in clean
 # Fedora 44 and 45 containers.
@@ -47,7 +50,8 @@ jobs:
       - name: Install build dependencies
         run: |
           dnf install -y rpm-build rpmdevtools rpmlint python3 python3-evdev python3-pyside6 \
-            desktop-file-utils appstream systemd-rpm-macros tar gnupg2 ruff qt6-qtdeclarative-devel
+            desktop-file-utils appstream systemd-rpm-macros tar gnupg2 ruff qt6-qtdeclarative-devel \
+            rust cargo gcc
 
       # The only step that sees the signing secret, before any project code
       # runs: it exports the public half for the package and forgets the rest.
@@ -87,9 +91,22 @@ jobs:
             exit 1
           fi
 
+      # The Rust service, from the vendored crates only (--frozen: no network, Cargo.lock as committed).
+      - name: Build and test the Rust service
+        run: |
+          cd rust
+          cargo --version
+          cargo build --release --frozen
+          cargo test --release --frozen
+          cd ..
+          python3 tools/gen_known_mice.py --check
+
+      # Includes the parity tests: the Rust service must do byte for byte what the Python one does.
       - name: Unit tests
         env:
           QT_QPA_PLATFORM: offscreen
+          WHEELGUARD_RUST_BIN: rust/target/release
+          WHEELGUARD_REQUIRE_RUST: "1"
         run: python3 -m unittest discover -s tests -t . -v
 
       # Load the real window on every page from the mock mouse and daemon: catches QML errors that
@@ -126,15 +143,15 @@ jobs:
           git archive --format=tar.gz --prefix="wheelguard-${VERSION}/" \
             -o ~/rpmbuild/SOURCES/wheelguard-${VERSION}.tar.gz HEAD
           rpmbuild -ba --define "release_suffix .$BUILD" build-aux/wheelguard.spec
-          rpmlint build-aux/wheelguard.spec ~/rpmbuild/RPMS/noarch/wheelguard-*.rpm || true
+          rpmlint build-aux/wheelguard.spec ~/rpmbuild/RPMS/*/wheelguard-*.rpm || true
           mkdir -p out
-          cp ~/rpmbuild/RPMS/noarch/wheelguard-*.rpm ~/rpmbuild/SRPMS/wheelguard-*.src.rpm out/
-          echo "evr=$(rpm -qp --qf '%{VERSION}-%{RELEASE}' ~/rpmbuild/RPMS/noarch/wheelguard-*.noarch.rpm)" >> "$GITHUB_OUTPUT"
+          cp ~/rpmbuild/RPMS/*/wheelguard-*.rpm ~/rpmbuild/SRPMS/wheelguard-*.src.rpm out/
+          echo "evr=$(rpm -qp --qf '%{VERSION}-%{RELEASE}' ~/rpmbuild/RPMS/x86_64/wheelguard-*.x86_64.rpm)" >> "$GITHUB_OUTPUT"
 
       - name: No Python version pinned
         run: |
-          rpm -qp --requires out/*.noarch.rpm
-          if rpm -qp --requires out/*.noarch.rpm | grep -E '^python\(abi\)|python3\.[0-9]+'; then
+          rpm -qp --requires out/wheelguard-*.x86_64.rpm
+          if rpm -qp --requires out/wheelguard-*.x86_64.rpm | grep -E '^python\(abi\)|python3\.[0-9]+'; then
             echo "::error::The package pins a Python version; it must run on any Fedora."
             exit 1
           fi
@@ -155,15 +172,70 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Install test dependencies
-        run: dnf install -y python3 python3-evdev python3-pyside6
+        run: dnf install -y python3 python3-evdev python3-pyside6 rust cargo gcc
+      - name: Build the Rust service
+        run: cd rust && cargo build --release --frozen
       - name: Unit tests
         env:
           QT_QPA_PLATFORM: offscreen
+          WHEELGUARD_RUST_BIN: rust/target/release
+          WHEELGUARD_REQUIRE_RUST: "1"
         run: python3 -m unittest discover -s tests -t .
+
+  # The Rust service with each distribution's own Rust: Ubuntu 26.04 ships 1.93, the oldest Rust it
+  # must build with (Cargo.toml's rust-version); Arch ships the newest. Parity and live-socket tests
+  # run against each build. Ubuntu also runs clippy with that fixed version.
+  rust-distros:
+    name: Rust service on ${{ matrix.distro }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: ubuntu
+            image: ubuntu:26.04
+            setup: apt-get update && apt-get install -y --no-install-recommends rustc cargo rust-clippy gcc libc6-dev python3 python3-evdev
+          - distro: arch
+            image: archlinux:latest
+            setup: pacman -Syu --noconfirm rust gcc python python-evdev
+    container:
+      image: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Install Rust and test dependencies
+        run: ${{ matrix.setup }}
+      - name: Build and test
+        run: |
+          cd rust
+          rustc --version
+          cargo build --release --frozen
+          cargo test --release --frozen
+          if [ "${{ matrix.distro }}" = ubuntu ]; then cargo clippy --frozen --all-targets -- -D warnings; fi
+      - name: Parity and live-socket tests
+        env:
+          WHEELGUARD_RUST_BIN: rust/target/release
+          WHEELGUARD_REQUIRE_RUST: "1"
+        run: python3 -m unittest tests.test_rust_parity tests.test_daemon_live -v
+
+  # Supply chain of the Rust service: known vulnerabilities (RustSec), licences, duplicate or unknown
+  # crate sources. The tools are built from crates.io at fixed versions (checksums from Cargo.lock).
+  rust-audit:
+    name: Rust crates audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Install cargo-audit and cargo-deny
+        run: cargo install --locked cargo-audit@0.23.0 cargo-deny@0.22.3
+      - name: cargo audit
+        run: cd rust && cargo audit --deny warnings
+      - name: cargo deny
+        run: cd rust && cargo deny --locked check
 
   publish:
     name: Sign and publish repository
-    needs: [build, test-newest]
+    needs: [build, test-newest, rust-distros, rust-audit]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     container:
@@ -239,3 +311,5 @@ jobs:
           export QT_QPA_PLATFORM=offscreen
           /usr/bin/python3 -sP -c 'import sys; sys.path.insert(0, "/usr/share/wheelguard"); import wheelguard.core, wheelguard.daemon, wheelguard.gui.app, wheelguard.gui.backend; print(wheelguard.__version__)'
           head -n1 /usr/bin/wheelguard-settings | grep -qx '#!/usr/bin/python3 -sP'
+          /usr/libexec/wheelguard-daemon --help | head -n1 | grep -q '^usage: wheelguard-daemon'
+          WHEELGUARD_DAEMON=python /usr/libexec/wheelguard-daemon --help | head -n1 | grep -q '^usage: wheelguard-daemon'

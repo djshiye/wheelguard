@@ -76,7 +76,7 @@ installs its own `/etc/yum.repos.d/wheelguard.repo`, so the repository stays con
   it running there, and it starts at login (switch on the Settings page). The icon is a GNOME Shell
   extension, enabled automatically after the next login. Without it a tray icon is used if available,
   otherwise closing the window quits.
-- **Runs as a background service**: a user daemon starts with your session, the app is optional
+- **Runs as a background service**: a small user daemon (written in Rust) starts with your session, the app is optional
 - **What the service may do**: it runs sandboxed, with no network access, and can write only its own
   settings and history. To filter the wheel it reads your mouse and creates a virtual mouse in its place.
   Creating that virtual mouse needs access to `/dev/uinput`, which the package grants to the logged-in
@@ -97,6 +97,22 @@ a Unix socket ([PROTOCOL.md](PROTOCOL.md)).
 </details>
 
 <details>
+<summary>Going back to the previous service (1.15 only)</summary>
+
+Since 1.15 the background service is a Rust program. It behaves exactly like the Python service it
+replaces, which stays installed for this one release. To switch back to it:
+
+```sh
+mkdir -p ~/.config/systemd/user/wheelguard.service.d
+printf '[Service]\nEnvironment=WHEELGUARD_DAEMON=python\n' > ~/.config/systemd/user/wheelguard.service.d/rollback.conf
+systemctl --user daemon-reload && systemctl --user restart wheelguard
+```
+
+To return to the Rust service, delete `rollback.conf` and run the last line again.
+
+</details>
+
+<details>
 <summary>Building / publishing</summary>
 
 GitHub Actions (`.github/workflows/ci.yml`) builds and tests the RPM on every push and pull
@@ -104,7 +120,10 @@ request. Pushes to `main` also sign it (key in the `RPM_SIGNING_KEY` secret), re
 repository with the last three builds (`build-aux/dnf-repo.py`), commit it to the `gh-pages`
 branch that GitHub Pages serves, and install it in clean Fedora 44 and 45 containers
 (`build-aux/verify-install.sh`). The old local `tools/publish.sh` is retired: one publishing path
-is less to maintain, and local builds could not be signed. Run the tests with `python3 -m unittest discover -s tests -t .`. The mice's
+is less to maintain, and local builds could not be signed. The service is built from `rust/` with
+`cargo build --release --frozen` (its one crate, `libc`, is vendored in `rust/vendor`, so no network is
+needed; see [rust/README.md](rust/README.md)). Run the tests with `python3 -m unittest discover -s tests -t .`;
+with the service built they include the parity tests that hold the Rust service to the Python one. The mice's
 protocols are documented in [docs/endgame-protocol.md](docs/endgame-protocol.md),
 [docs/logitech-protocol.md](docs/logitech-protocol.md), [docs/razer-protocol.md](docs/razer-protocol.md) and
 [docs/glorious-mouse-protocol.md](docs/glorious-mouse-protocol.md).

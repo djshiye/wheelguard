@@ -1,13 +1,17 @@
 %global app_id io.github.djshiye.Wheelguard
 %global shell_ext wheelguard@djshiye.github.io
-# One package for every Fedora: the code lives in %{_datadir}/%{name} (not in a
+# One package for every Fedora: the app lives in %{_datadir}/%{name} (not in a
 # python3.X site-packages) and runs on the system's /usr/bin/python3, so nothing
 # may pin a Python version. Nothing should generate one; this is the safety net.
+# The background service is a Rust program built from rust/ with the crates
+# vendored there (no network during the build).
 %global __requires_exclude ^python\\(abi\\)
 %global __brp_python_bytecompile %{nil}
+# The service binary is built stripped (rust/Cargo.toml): no debuginfo package.
+%global debug_package %{nil}
 
 Name:           wheelguard
-Version:        1.14.0
+Version:        1.15.0
 # CI appends .<commit count> so every build from main is a newer release.
 Release:        1%{?release_suffix}%{?dist}
 Summary:        Scroll bounce filter, advanced mouse settings and Glorious keyboard controls
@@ -17,9 +21,10 @@ URL:            https://github.com/djshiye/wheelguard
 Source0:        %{name}-%{version}.tar.gz
 # The public package signing key; CI exports it from the signing secret.
 Source1:        RPM-GPG-KEY-djshiye
-BuildArch:      noarch
-
 BuildRequires:  python3
+BuildRequires:  rust >= 1.93
+BuildRequires:  cargo
+BuildRequires:  gcc
 # for the import check in %%check
 BuildRequires:  python3-evdev
 BuildRequires:  desktop-file-utils
@@ -27,6 +32,7 @@ BuildRequires:  appstream
 BuildRequires:  systemd-rpm-macros
 
 Requires:       python3-pyside6
+# only for the previous (Python) service, kept for one release behind WHEELGUARD_DAEMON=python
 Requires:       python3-evdev
 Requires:       hicolor-icon-theme
 # "Allow this mouse" asks for the administrator password through pkexec
@@ -49,6 +55,9 @@ Not affiliated with Endgame Gear, Logitech or Razer.
 %autosetup -n %{name}-%{version}
 
 %build
+cd rust
+export RUSTFLAGS="%{?build_rustflags}"
+cargo build --release --frozen
 
 %install
 # The whole package tree, including gui/qml (with its qmldir) and any hw/ modules.
@@ -60,8 +69,11 @@ find %{buildroot}%{_datadir}/%{name} -type f -exec chmod 0644 {} +
 
 install -d %{buildroot}%{_bindir} %{buildroot}%{_libexecdir}
 printf '#!/usr/bin/python3 -sP\nimport sys\nsys.path.insert(0, "%{_datadir}/%{name}")\nfrom wheelguard.gui.app import main\nsys.exit(main())\n' > %{buildroot}%{_bindir}/wheelguard-settings
-printf '#!/usr/bin/python3 -sP\nimport sys\nsys.path.insert(0, "%{_datadir}/%{name}")\nfrom wheelguard.daemon import main\nsys.exit(main())\n' > %{buildroot}%{_libexecdir}/wheelguard-daemon
-chmod 0755 %{buildroot}%{_bindir}/wheelguard-settings %{buildroot}%{_libexecdir}/wheelguard-daemon
+# The service (Rust). The previous Python service stays installed for one release as a fallback:
+# WHEELGUARD_DAEMON=python in the service's environment runs it instead (see README).
+install -pm 0755 rust/target/release/wheelguard-daemon %{buildroot}%{_libexecdir}/wheelguard-daemon
+printf '#!/usr/bin/python3 -sP\nimport sys\nsys.argv[0] = "%{_libexecdir}/wheelguard-daemon"\nsys.path.insert(0, "%{_datadir}/%{name}")\nfrom wheelguard.daemon import main\nsys.exit(main())\n' > %{buildroot}%{_libexecdir}/wheelguard-daemon-python
+chmod 0755 %{buildroot}%{_bindir}/wheelguard-settings %{buildroot}%{_libexecdir}/wheelguard-daemon-python
 
 # "Allow this mouse": the one root helper (run through pkexec) and its polkit action.
 install -pm 0755 build-aux/wheelguard-allow-mouse %{buildroot}%{_libexecdir}/wheelguard-allow-mouse
@@ -91,6 +103,8 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/%{app_id}.desktop
 desktop-file-validate %{buildroot}%{_sysconfdir}/xdg/autostart/%{app_id}.desktop
 appstreamcli validate --no-net --explain %{buildroot}%{_metainfodir}/%{app_id}.metainfo.xml
 PYTHONPATH=%{buildroot}%{_datadir}/%{name} /usr/bin/python3 -c "import wheelguard.core, wheelguard.config, wheelguard.frames, wheelguard.control, wheelguard.ipc, wheelguard.clicklock, wheelguard.hotplug, wheelguard.hw.drivers"
+%{buildroot}%{_libexecdir}/wheelguard-daemon --help > /dev/null
+(cd rust && cargo test --release --frozen --lib)
 
 %post
 %systemd_user_post wheelguard.service
@@ -125,6 +139,7 @@ fi
 %{_datadir}/%{name}/
 %{_bindir}/wheelguard-settings
 %{_libexecdir}/wheelguard-daemon
+%{_libexecdir}/wheelguard-daemon-python
 %{_libexecdir}/wheelguard-allow-mouse
 %{_datadir}/polkit-1/actions/%{app_id}.policy
 %{_userunitdir}/wheelguard.service
@@ -144,6 +159,10 @@ fi
 %{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-djshiye-%{name}
 
 %changelog
+* Fri Dec 11 2026 Dino Klisura <115914552+djshiye@users.noreply.github.com> - 1.15.0-1
+- The background service is rewritten in Rust. It does exactly what it did before, with about a third of the processor time for every report of the mouse and a tenth of the memory (about 3 MB instead of 30 MB)
+- The previous service stays installed for this release, in case you need to go back (see the README)
+
 * Thu Dec 03 2026 Dino Klisura <115914552+djshiye@users.noreply.github.com> - 1.14.0-1
 - The panel icon keeps the same size when you hover it, so the icons around it no longer move
 - Resting the pointer on the panel icon shows the mouse battery in a small tooltip under it

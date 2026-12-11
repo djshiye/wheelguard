@@ -1,0 +1,7 @@
+# Build only from the crates committed in vendor/ (cargo vendor), so packages build offline and every
+# byte of third-party code is in the repository and reviewed with it.
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"
