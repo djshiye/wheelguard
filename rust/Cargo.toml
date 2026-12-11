@@ -1,0 +1,44 @@
+[package]
+name = "wheelguard-daemon"
+version = "1.15.0"
+edition = "2021"
+rust-version = "1.93"
+license = "MIT"
+description = "Wheelguard's background service: grabs the mouse, drops bouncing scroll-wheel ticks, re-emits the rest"
+publish = false
+
+[dependencies]
+# The only dependency: Rust's own bindings to the C library (system calls and ioctl numbers' types).
+libc = "0.2"
+
+[[bin]]
+name = "wheelguard-daemon"
+path = "src/main.rs"
+
+# Test and benchmark helper (not installed): runs the daemon's real session loop on a recorded event
+# stream with a simulated clock, for the parity test against the Python daemon.
+[[bin]]
+name = "wg-replay"
+path = "src/bin/wg-replay.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+debug = false
+strip = "symbols"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+# Deliberate: code mirrors the Python modules line by line (nested ifs, index loops that re-borrow,
+# exact float constants), and casts that are no-ops on 64-bit but not on every architecture.
+collapsible_if = "allow"
+if_same_then_else = "allow"
+needless_range_loop = "allow"
+excessive_precision = "allow"
+unnecessary_cast = "allow"
+type_complexity = "allow"
+should_implement_trait = "allow"
+manual_is_multiple_of = "allow"

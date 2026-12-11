@@ -38,6 +38,14 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="1.15.0" date="2026-12-11">
+      <description>
+        <ul>
+          <li>The background service is rewritten in Rust: it does exactly what it did before, with about a third of the processor time for every report of the mouse and a tenth of the memory</li>
+          <li>The previous service stays installed for this release, in case you need to go back</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.14.0" date="2026-12-03">
       <description>
         <ul>
