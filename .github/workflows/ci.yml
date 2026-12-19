@@ -1,78 +1,43 @@
 name: Wheelguard CI
 
-# Every push and pull request builds and tests one RPM on the oldest supported
-# Fedora. The app installs under /usr/share/wheelguard and runs on any Python 3,
-# and the service is a Rust program built from the vendored crates in rust/, so
-# the same package serves every Fedora release. The Rust service is also built
-# and tested with Ubuntu 26.04's and Arch's own Rust, and its crates are checked
-# for known vulnerabilities and licences.
-# Pushes to main also sign it, commit the signed DNF repository to the
-# gh-pages branch (served by GitHub Pages) and install it from there in clean
-# Fedora 44 and 45 containers.
+# Every push and pull request lints and tests the app and the Rust service on Fedora 45 (GNOME 51,
+# the one supported GNOME), and builds and tests the Rust service with Ubuntu 26.10's and Arch's own
+# Rust; its crates are checked for known vulnerabilities and licences. The packages (Fedora, Ubuntu,
+# Arch) are built and installed by packages.yml, which the Release workflow calls. Nothing here signs
+# anything: the packages are signed on Dino's PC (docs/SIGNING.md), so no signing key is ever on GitHub.
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
-# Least privilege: every job can only read the repository unless it asks for more (only publish
-# writes, to gh-pages). Third-party code is pinned to exact commits; Dependabot proposes updates.
+# Least privilege: every job can only read the repository. Third-party code is pinned to exact
+# commits; Dependabot proposes updates.
 permissions:
   contents: read
 
+# The workflow name is in the group because a called workflow sees the caller's github.workflow.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-env:
-  APP: wheelguard
-  SITE_URL: https://djshiye.github.io/wheelguard
-
 jobs:
-  build:
-    name: Build and test RPM
+  test:
+    name: Lint and test on Fedora 45
     runs-on: ubuntu-latest
     timeout-minutes: 30
     container:
-      image: fedora:44
-    outputs:
-      evr: ${{ steps.rpm.outputs.evr }}
+      image: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c  # pinned; bump on purpose
     steps:
-      # git first: without it checkout downloads a tarball and the commit
-      # count used for the RPM release number is unavailable.
-      - name: Install git
-        run: dnf install -y git
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          fetch-depth: 0
+          persist-credentials: false
 
       - name: Install build dependencies
         run: |
-          dnf install -y rpm-build rpmdevtools rpmlint python3 python3-evdev python3-pyside6 \
-            desktop-file-utils appstream systemd-rpm-macros tar gnupg2 ruff qt6-qtdeclarative-devel \
+          dnf install -y python3 python3-evdev python3-pyside6 ruff qt6-qtdeclarative-devel \
             rust cargo gcc
-
-      # The only step that sees the signing secret, before any project code
-      # runs: it exports the public half for the package and forgets the rest.
-      - name: Public signing key
-        env:
-          RPM_SIGNING_KEY: ${{ secrets.RPM_SIGNING_KEY }}
-        run: |
-          rpmdev-setuptree
-          export GNUPGHOME=$(mktemp -d)
-          if [ -n "$RPM_SIGNING_KEY" ]; then
-            printf '%s\n' "$RPM_SIGNING_KEY" | gpg --batch --quiet --import
-          elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            # Pull requests from forks get no secrets: build with a throwaway key.
-            gpg --batch --passphrase '' --quick-gen-key 'Throwaway CI key' rsa2048 sign 1d
-          else
-            echo "::error::The RPM_SIGNING_KEY secret is not set for this repository."
-            exit 1
-          fi
-          gpg --batch --armor --export-options export-minimal --export > ~/rpmbuild/SOURCES/RPM-GPG-KEY-djshiye
-          gpgconf --kill all
-          rm -rf "$GNUPGHOME"
 
       # ---- Tests ----
       - name: Syntax check
@@ -134,57 +99,20 @@ jobs:
             done
           done
 
-      - name: Build RPM
-        id: rpm
+      # The packaging scripts and the signer at least parse and pass their own tests.
+      - name: Packaging scripts
         run: |
-          VERSION=$(sed -n 's/^Version: *//p' build-aux/wheelguard.spec)
-          git config --global --add safe.directory "$PWD"
-          BUILD=$(git rev-list --count HEAD)
-          git archive --format=tar.gz --prefix="wheelguard-${VERSION}/" \
-            -o ~/rpmbuild/SOURCES/wheelguard-${VERSION}.tar.gz HEAD
-          rpmbuild -ba --define "release_suffix .$BUILD" build-aux/wheelguard.spec
-          rpmlint build-aux/wheelguard.spec ~/rpmbuild/RPMS/*/wheelguard-*.rpm || true
-          mkdir -p out
-          cp ~/rpmbuild/RPMS/*/wheelguard-*.rpm ~/rpmbuild/SRPMS/wheelguard-*.src.rpm out/
-          echo "evr=$(rpm -qp --qf '%{VERSION}-%{RELEASE}' ~/rpmbuild/RPMS/x86_64/wheelguard-*.x86_64.rpm)" >> "$GITHUB_OUTPUT"
+          sed -n "/^REPO_INDEX_PY=\$(cat <<'REPO_INDEX_EOF'\$/,/^REPO_INDEX_EOF\$/p" packaging/wheelguard-sign | sed '1d;$d' | diff - packaging/repo_index.py
+          python3 -I -m py_compile packaging/repo_index.py
+          bash -n packaging/wheelguard-sign
+          bash packaging/sign-test.sh   # finds a release tag's commit, 40 or 64 characters
+          for f in packaging/build.sh packaging/install-tree.sh packaging/build-pages.sh packaging/arch/build-pkg.sh packaging/deb/build-deb.sh packaging/deb/postinst packaging/deb/prerm packaging/deb/postrm; do sh -n "$f"; done
+          bash -n packaging/package-smoke.sh
+          bash -n packaging/install-line-test.sh
 
-      - name: No Python version pinned
-        run: |
-          rpm -qp --requires out/wheelguard-*.x86_64.rpm
-          if rpm -qp --requires out/wheelguard-*.x86_64.rpm | grep -E '^python\(abi\)|python3\.[0-9]+'; then
-            echo "::error::The package pins a Python version; it must run on any Fedora."
-            exit 1
-          fi
-
-      - name: Upload RPMs
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: wheelguard-rpms
-          path: out/*.rpm
-          if-no-files-found: error
-
-  # The package runs on every Fedora's own Python; also run the tests on the newest one.
-  test-newest:
-    name: Unit tests on Fedora 45
-    runs-on: ubuntu-latest
-    container:
-      image: fedora:45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - name: Install test dependencies
-        run: dnf install -y python3 python3-evdev python3-pyside6 rust cargo gcc
-      - name: Build the Rust service
-        run: cd rust && cargo build --release --frozen
-      - name: Unit tests
-        env:
-          QT_QPA_PLATFORM: offscreen
-          WHEELGUARD_RUST_BIN: rust/target/release
-          WHEELGUARD_REQUIRE_RUST: "1"
-        run: python3 -m unittest discover -s tests -t .
-
-  # The Rust service with each distribution's own Rust: Ubuntu 26.04 ships 1.93, the oldest Rust it
-  # must build with (Cargo.toml's rust-version); Arch ships the newest. Parity and live-socket tests
-  # run against each build. Ubuntu also runs clippy with that fixed version.
+  # The service with each distribution's own Rust: Ubuntu 26.10 and Arch. Parity and live-socket
+  # tests run against each build. Ubuntu also runs clippy. (Cargo.toml's rust-version is the oldest
+  # Rust it must build with.)
   rust-distros:
     name: Rust service on ${{ matrix.distro }}
     runs-on: ubuntu-latest
@@ -194,15 +122,17 @@ jobs:
       matrix:
         include:
           - distro: ubuntu
-            image: ubuntu:26.04
+            image: ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd  # pinned; bump on purpose
             setup: apt-get update && apt-get install -y --no-install-recommends rustc cargo rust-clippy gcc libc6-dev python3 python3-evdev
           - distro: arch
-            image: archlinux:latest
+            image: archlinux@sha256:375a401bb3c6376b37f40b6dfa25067db37ec78d0b7af67ae6315f43a0184a9d  # pinned; bump on purpose
             setup: pacman -Syu --noconfirm rust gcc python python-evdev
     container:
       image: ${{ matrix.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Rust and test dependencies
         run: ${{ matrix.setup }}
       - name: Build and test
@@ -226,90 +156,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install cargo-audit and cargo-deny
         run: cargo install --locked cargo-audit@0.23.0 cargo-deny@0.22.3
       - name: cargo audit
         run: cd rust && cargo audit --deny warnings
       - name: cargo deny
         run: cd rust && cargo deny --locked check
-
-  publish:
-    name: Sign and publish repository
-    needs: [build, test-newest, rust-distros, rust-audit]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    container:
-      image: fedora:44
-    permissions:
-      contents: write
-    concurrency:
-      group: pages
-      cancel-in-progress: false
-    steps:
-      - name: Install tools
-        run: dnf install -y git rpm-sign createrepo_c python3-rpm gnupg2
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      # The published repository; its rpm/ holds the builds to keep.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          ref: gh-pages
-          path: pages
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          name: wheelguard-rpms
-          path: new
-      - name: Sign packages and build the repository
-        env:
-          RPM_SIGNING_KEY: ${{ secrets.RPM_SIGNING_KEY }}
-        run: |
-          printf '%s\n' "$RPM_SIGNING_KEY" | gpg --batch --quiet --import
-          FPR=$(gpg --batch --with-colons --list-secret-keys | awk -F: '/^fpr/ {print $10; exit}')
-          gpg --batch --armor --export-options export-minimal --export "$FPR" > "$RUNNER_TEMP/key.asc"
-          rpmsign --define "_gpg_name $FPR" --addsign new/*.rpm
-          python3 build-aux/dnf-repo.py --app "$APP" --url "$SITE_URL" --title Wheelguard \
-            --summary "Scroll bounce filter and mouse settings (Endgame Gear, Logitech, Razer)" \
-            --icon build-aux/io.github.djshiye.Wheelguard.svg \
-            --new new --site site --prev pages/rpm \
-            --repo-file build-aux/wheelguard.repo --key "$RUNNER_TEMP/key.asc"
-          gpgconf --kill all
-          echo "### Signed with key \`$FPR\`" >> "$GITHUB_STEP_SUMMARY"
-      - name: Commit to gh-pages
-        run: |
-          cd pages
-          git config user.name "Dino Klisura"
-          git config user.email "115914552+djshiye@users.noreply.github.com"
-          git rm -rq --ignore-unmatch .
-          cp -a ../site/. .
-          git add -A
-          git commit -q -m "Publish $APP-${{ needs.build.outputs.evr }}"
-          git push origin HEAD:gh-pages
-
-  # A clean container adds the repository from its URL (or still has the old
-  # per-Fedora .repo file), installs with signature checks on, and runs the app.
-  verify:
-    name: Install on Fedora ${{ matrix.fedora }} (${{ matrix.setup }} repo file)
-    needs: [build, publish]
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        fedora: [44, 45]
-        setup: [new, legacy]
-    container:
-      image: fedora:${{ matrix.fedora }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          sparse-checkout: build-aux/verify-install.sh
-          sparse-checkout-cone-mode: false
-      - name: Install from the published repository
-        run: |
-          sh build-aux/verify-install.sh "${{ matrix.setup }}" "$APP" "$SITE_URL" \
-            "${{ needs.build.outputs.evr }}" "$SITE_URL/fedora-\$releasever/"
-      - name: Smoke test
-        run: |
-          export QT_QPA_PLATFORM=offscreen
-          /usr/bin/python3 -sP -c 'import sys; sys.path.insert(0, "/usr/share/wheelguard"); import wheelguard.core, wheelguard.daemon, wheelguard.gui.app, wheelguard.gui.backend; print(wheelguard.__version__)'
-          head -n1 /usr/bin/wheelguard-settings | grep -qx '#!/usr/bin/python3 -sP'
-          /usr/libexec/wheelguard-daemon --help | head -n1 | grep -q '^usage: wheelguard-daemon'
-          WHEELGUARD_DAEMON=python /usr/libexec/wheelguard-daemon --help | head -n1 | grep -q '^usage: wheelguard-daemon'

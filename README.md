@@ -9,16 +9,45 @@
 
 ## Install
 
+Made for **GNOME 51** on **Fedora 45**, **Ubuntu 26.10** and **Arch Linux** (x86_64). One line for your
+Linux. Paste it into a terminal, then open **Wheelguard** from the app grid; the panel icon is turned
+on at your next login. From then on your normal system update brings every new version
+(`sudo dnf upgrade`, `sudo apt upgrade`, `sudo pacman -Syu`).
+**Uninstall:** `sudo dnf remove wheelguard`, `sudo apt remove wheelguard` or `sudo pacman -R wheelguard`.
+
+**Fedora**
+
+<!-- install-line: dnf -->
 ```sh
-sudo dnf config-manager addrepo --from-repofile=https://djshiye.github.io/wheelguard/wheelguard.repo
-sudo dnf install wheelguard
+k=$(mktemp) && curl -fsSLo "$k" https://djshiye.github.io/wheelguard/RPM-GPG-KEY-wheelguard && { [ "$(gpg --show-keys --with-colons "$k" | awk -F: '$1 == "pub" { getline; print $10 }')" = D49A308168257FDBF9D5AE14BD1AC1C6F56A7252 ] || { echo "Stopped: not the Wheelguard key."; false; }; } && sudo install -Dm644 "$k" /etc/pki/rpm-gpg/RPM-GPG-KEY-wheelguard && sudo rpm --import "$k" && printf '[wheelguard-setup]\nname=Wheelguard\nbaseurl=https://djshiye.github.io/wheelguard/rpms/\nincludepkgs=wheelguard\ngpgcheck=1\nrepo_gpgcheck=1\ngpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-wheelguard\nmetadata_expire=1h\n' | sudo tee /etc/yum.repos.d/wheelguard-setup.repo >/dev/null && sudo dnf install wheelguard; sudo rm -f /etc/yum.repos.d/wheelguard-setup.repo
 ```
 
-Then open **Wheelguard** from the app grid. **Update:** `sudo dnf upgrade`.
-**Uninstall:** `sudo dnf remove wheelguard`. One package works on every current Fedora release.
-Packages and repository metadata are signed; dnf asks once to trust the key
-([RPM-GPG-KEY-djshiye](https://djshiye.github.io/wheelguard/RPM-GPG-KEY-djshiye)). The package
-installs its own `/etc/yum.repos.d/wheelguard.repo`, so the repository stays configured.
+**Ubuntu**
+
+<!-- install-line: apt -->
+```sh
+k=$(mktemp) && wget -qO "$k" https://djshiye.github.io/wheelguard/RPM-GPG-KEY-wheelguard && { [ "$(gpg --show-keys --with-colons "$k" | awk -F: '$1 == "pub" { getline; print $10 }')" = D49A308168257FDBF9D5AE14BD1AC1C6F56A7252 ] || { echo "Stopped: not the Wheelguard key."; false; }; } && sudo install -Dm644 "$k" /usr/share/keyrings/wheelguard.asc && printf 'Types: deb\nURIs: https://djshiye.github.io/wheelguard/apt/\nSuites: ./\nSigned-By: /usr/share/keyrings/wheelguard.asc\n' | sudo tee /etc/apt/sources.list.d/wheelguard-setup.sources >/dev/null && sudo apt update && sudo apt install wheelguard; sudo rm -f /etc/apt/sources.list.d/wheelguard-setup.sources
+```
+
+**Arch Linux**
+
+<!-- install-line: pacman -->
+```sh
+k=$(mktemp) && curl -fsSLo "$k" https://djshiye.github.io/wheelguard/RPM-GPG-KEY-wheelguard && { [ "$(gpg --show-keys --with-colons "$k" | awk -F: '$1 == "pub" { getline; print $10 }')" = D49A308168257FDBF9D5AE14BD1AC1C6F56A7252 ] || { echo "Stopped: not the Wheelguard key."; false; }; } && sudo pacman-key --add "$k" && sudo pacman-key --lsign-key D49A308168257FDBF9D5AE14BD1AC1C6F56A7252 && { grep -q '^\[wheelguard\]' /etc/pacman.conf || printf '\n[wheelguard]\nSigLevel = Required DatabaseRequired\nServer = https://djshiye.github.io/wheelguard/arch\n' | sudo tee -a /etc/pacman.conf >/dev/null; } && sudo pacman -Syu wheelguard
+```
+
+<details>
+<summary><b>What that line does</b> (nothing is piped into a shell, nothing is trusted unchecked)</summary>
+
+1. Downloads the public signing key to a temporary file.
+2. Stops unless the key's fingerprint is exactly `D49A 3081 6825 7FDB F9D5 AE14 BD1A C1C6 F56A 7252` and it is the only key in the file.
+3. Tells your package manager to trust that one key, for the Wheelguard repository only.
+4. Installs `wheelguard` from the signed repository on this project's GitHub Pages. Your package manager checks the signature of the package and of the repository index.
+
+Wheelguard is installed for everyone who uses this PC. The package brings its own repository entry, so updates come with `dnf upgrade`, `apt upgrade` or `pacman -Syu`. On Arch the line runs a full `-Syu`, because Arch does not support installing one package onto an out-of-date system.
+Packages are built by GitHub Actions and signed on the maintainer's own PC. The private key is never online. [How signing works](docs/SIGNING.md).
+
+</details>
 
 ## Features
 
@@ -115,15 +144,16 @@ To return to the Rust service, delete `rollback.conf` and run the last line agai
 <details>
 <summary>Building / publishing</summary>
 
-GitHub Actions (`.github/workflows/ci.yml`) builds and tests the RPM on every push and pull
-request. Pushes to `main` also sign it (key in the `RPM_SIGNING_KEY` secret), rebuild the DNF
-repository with the last three builds (`build-aux/dnf-repo.py`), commit it to the `gh-pages`
-branch that GitHub Pages serves, and install it in clean Fedora 44 and 45 containers
-(`build-aux/verify-install.sh`). The old local `tools/publish.sh` is retired: one publishing path
-is less to maintain, and local builds could not be signed. The service is built from `rust/` with
-`cargo build --release --frozen` (its one crate, `libc`, is vendored in `rust/vendor`, so no network is
-needed; see [rust/README.md](rust/README.md)). Run the tests with `python3 -m unittest discover -s tests -t .`;
-with the service built they include the parity tests that hold the Rust service to the Python one. The mice's
+GitHub Actions (`.github/workflows/ci.yml`) lints and tests the app and the Rust service on every push
+and pull request. The Fedora, Ubuntu and Arch packages (`packaging/`) are built by `packages.yml`, each
+installed and removed again on a fresh copy of its own Linux, and a `v*` tag (or **Actions -> Release**
+on `main`) makes a draft release from them with build provenance attestations. Nothing on GitHub signs
+anything: the packages are signed on the maintainer's own PC (`packaging/wheelguard-sign`), which then
+publishes the release and the repositories on GitHub Pages ([docs/SIGNING.md](docs/SIGNING.md)). The
+service is built from `rust/` with `cargo build --release --frozen` (its one crate, `libc`, is vendored
+in `rust/vendor`, so no network is needed; see [rust/README.md](rust/README.md)). Run the tests with
+`python3 -m unittest discover -s tests -t .`; with the service built they include the parity tests that
+hold the Rust service to the Python one. The mice's
 protocols are documented in [docs/endgame-protocol.md](docs/endgame-protocol.md),
 [docs/logitech-protocol.md](docs/logitech-protocol.md), [docs/razer-protocol.md](docs/razer-protocol.md) and
 [docs/glorious-mouse-protocol.md](docs/glorious-mouse-protocol.md).

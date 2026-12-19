@@ -18,21 +18,21 @@ Item {
     // Tick-mark scale: the smallest "round" ceiling that fits every bar
     readonly property real maxRate: {
         var m = 0
-        for (var i = 0; i < series.length; i++)
+        for (let i = 0; i < series.length; i++)
             if (hasRate(series[i]) && series[i].rate > m)
                 m = series[i].rate
         return m
     }
     readonly property real ceiling: {
         var steps = [1, 2, 4, 10, 20, 40, 100]
-        for (var i = 0; i < steps.length; i++)
+        for (let i = 0; i < steps.length; i++)
             if (root.maxRate <= steps[i])
                 return steps[i]
         return 100
     }
     readonly property real average: {
         var t = 0, d = 0
-        for (var i = 0; i < series.length; i++) {
+        for (let i = 0; i < series.length; i++) {
             t += series[i].ticks
             d += series[i].dropped
         }

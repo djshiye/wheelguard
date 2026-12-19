@@ -1,0 +1,301 @@
+# Builds the three packages (Fedora .rpm, Ubuntu .deb, Arch .pkg.tar.xz) and installs each
+# one in a clean container of its own Linux, so its dependencies are known to resolve there.
+# The Release workflow calls this and attaches all three to the release. By hand (Actions tab)
+# and on a pull request that has the "packages" label it runs too (builds cost minutes, so
+# an ordinary pull request does not start them).
+#
+# Each package is built in one container and installed in a second, fresh one: the build
+# container has the compilers and the other build tools, and those would hide a runtime
+# dependency the package forgot to ask for.
+#
+# Each package is built for GNOME 51 only: Fedora 45, Ubuntu 26.10 and Arch Linux, x86_64.
+name: Packages
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled, synchronize]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+# A newer push to a pull request replaces the run before it, and so does adding the "packages"
+# label. Adding ANY OTHER label does nothing: it starts no builds and must not cancel the ones
+# running. A run that is skipped by a job's `if` would still join the concurrency group and
+# cancel the running one, so such an event gets a group of its own (named after its run id):
+# it cancels nothing, and every job of it is skipped. A release's package builds are never
+# cancelled by another run (a called workflow's group must differ from its caller's).
+concurrency:
+  group: packages-${{ github.ref }}${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'packages' && format('-other-label-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # The Ubuntu package, built on Ubuntu 26.10.
+  deb:
+    if: github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'packages') && (github.event.action != 'labeled' || github.event.label.name == 'packages'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd  # pinned; bump on purpose
+    permissions:
+      contents: read
+    steps:
+      - name: Tools
+        run: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates python3 cargo rustc gcc libc6-dev dpkg-dev >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The signing script and the index tool agree
+        # wheelguard-sign carries a copy of repo_index.py (it runs on Dino's PC with nothing but
+        # Python); the two must be the same file. The scripts must also at least parse.
+        run: |
+          sed -n "/^REPO_INDEX_PY=\$(cat <<'REPO_INDEX_EOF'\$/,/^REPO_INDEX_EOF\$/p" packaging/wheelguard-sign | sed '1d;$d' | diff - packaging/repo_index.py
+          python3 -I -m py_compile packaging/repo_index.py
+          bash -n packaging/wheelguard-sign
+          bash packaging/sign-test.sh   # finds a release tag's commit, 40 or 64 characters
+          bash -n packaging/package-smoke.sh
+          bash -n packaging/install-line-test.sh
+          for f in packaging/build.sh packaging/install-tree.sh packaging/build-pages.sh packaging/arch/build-pkg.sh packaging/deb/build-deb.sh; do sh -n "$f"; done
+      - name: Build
+        run: |
+          git config --global --add safe.directory "$PWD"
+          ver="$(sh packaging/version.sh)"
+          sh packaging/version.sh   # every file that names the version agrees
+          sh packaging/build.sh
+          sh packaging/deb/build-deb.sh "$ver" out
+          test "$(python3 -I packaging/repo_index.py deb-info out/wheelguard_"$ver"-1_amd64.deb)" = "wheelguard $ver-1 amd64"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: deb
+          path: out/*.deb
+          if-no-files-found: error
+          retention-days: 7   # long enough to download one and try it on a real desktop
+
+  # The Ubuntu package on a fresh Ubuntu 26.10: install, check, remove, check.
+  deb-test:
+    needs: [deb]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd  # pinned; bump on purpose
+    permissions:
+      contents: read
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: packaging
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: deb
+          path: out
+      - name: Installs on Ubuntu
+        # Not signed yet, and not from the repository: this installs the file just built.
+        # Installing it resolves every dependency on Ubuntu 26.10 for real.
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq ./out/wheelguard_*_amd64.deb >/dev/null
+          bash packaging/package-smoke.sh | tee smoke.log
+          grep -q 'wheelguard-daemon --help runs' smoke.log   # the check must not be skipped
+          test -f /etc/apt/sources.list.d/wheelguard.sources && test -f /etc/apt/preferences.d/wheelguard.pref
+          test -f /usr/share/keyrings/wheelguard.asc
+          apt-get remove -y -qq wheelguard >/dev/null
+          bash packaging/package-smoke.sh --removed    # nothing of it is left
+      # `apt remove` takes the key away, so it must take the apt source with it, or every
+      # later `apt update` fails (NO_PUBKEY).
+      - name: apt update works after removal
+        run: |
+          apt-get update 2>&1 | tee /tmp/update.log
+          test "${PIPESTATUS[0]}" -eq 0
+          ! grep -E 'NO_PUBKEY|wheelguard' /tmp/update.log
+
+  # The Fedora package, built with rpmbuild on Fedora 45.
+  rpm:
+    if: github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'packages') && (github.event.action != 'labeled' || github.event.label.name == 'packages'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c  # pinned; bump on purpose
+    permissions:
+      contents: read
+    steps:
+      - name: Tools
+        run: dnf install -y -q --setopt=install_weak_deps=False rpm-build cargo rust gcc python3 python3-evdev systemd-rpm-macros desktop-file-utils appstream git-core >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        # The tests run in %check (the desktop and AppStream files are valid, the Python modules
+        # import, the service starts and its own tests pass). The Rust service is built from the
+        # crates vendored in rust/vendor: no network.
+        run: |
+          git config --global --add safe.directory "$PWD"
+          ver="$(sh packaging/version.sh)"
+          test "$(rpmspec -q --qf '%{version}\n' --srpm packaging/wheelguard.spec)" = "$ver" || { echo "packaging/wheelguard.spec does not say $ver"; exit 1; }
+          mkdir -p ~/rpmbuild/SOURCES out
+          git archive --format=tar.gz --prefix="wheelguard-$ver/" -o ~/rpmbuild/SOURCES/wheelguard-"$ver".tar.gz HEAD
+          rpmbuild -bb packaging/wheelguard.spec
+          # One package, for x86_64, and no debuginfo or other package next to it.
+          test "$(ls ~/rpmbuild/RPMS/x86_64 | wc -l)" -eq 1
+          test ! -e ~/rpmbuild/RPMS/noarch
+          cp ~/rpmbuild/RPMS/x86_64/wheelguard-"$ver"-*.x86_64.rpm out/
+          test "$(rpm -qp --qf '%{name} %{version} %{arch}' out/wheelguard-"$ver"-*.x86_64.rpm)" = "wheelguard $ver x86_64"
+          # The app runs on the system's own Python, whichever Fedora has: nothing may pin one.
+          rpm -qp --requires out/wheelguard-"$ver"-*.x86_64.rpm
+          if rpm -qp --requires out/wheelguard-"$ver"-*.x86_64.rpm | grep -E '^python\(abi\)|python3\.[0-9]+'; then
+            echo "The package pins a Python version; it must run on any Fedora."
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: rpm
+          path: out/*.rpm
+          if-no-files-found: error
+          retention-days: 7   # long enough to download one and try it on a real desktop
+
+  # The Fedora package on a fresh Fedora 45: install, check, remove, check.
+  rpm-test:
+    needs: [rpm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c  # pinned; bump on purpose
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: packaging
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: rpm
+          path: out
+      - name: Installs on Fedora
+        # The package's own repository file is switched off (once it is installed): this
+        # tests the file just built, not what the website serves. Installing it resolves every
+        # dependency on Fedora 45 for real.
+        run: |
+          dnf install -y -q --setopt=install_weak_deps=False out/wheelguard-[0-9]*.x86_64.rpm >/dev/null
+          bash packaging/package-smoke.sh | tee smoke.log
+          grep -q 'wheelguard-daemon --help runs' smoke.log   # the check must not be skipped
+          test -f /etc/yum.repos.d/wheelguard.repo && test -f /etc/pki/rpm-gpg/RPM-GPG-KEY-wheelguard
+          dnf remove -y -q --setopt=wheelguard.enabled=0 wheelguard >/dev/null
+          bash packaging/package-smoke.sh --removed    # nothing of it is left
+          test ! -e /etc/pki/rpm-gpg/RPM-GPG-KEY-wheelguard
+
+  # The Arch package, built with makepkg on Arch.
+  arch:
+    if: github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'packages') && (github.event.action != 'labeled' || github.event.label.name == 'packages'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: archlinux@sha256:375a401bb3c6376b37f40b6dfa25067db37ec78d0b7af67ae6315f43a0184a9d  # pinned; bump on purpose
+    permissions:
+      contents: read
+    steps:
+      - name: Tools
+        run: pacman -Syu --noconfirm --needed base-devel git python rust gcc >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          useradd -m builder
+          chown -R builder "$PWD"
+          ver="$(sh packaging/version.sh)"
+          su builder -c "git config --global --add safe.directory '$PWD' && sh packaging/arch/build-pkg.sh '$ver' out"
+          test "$(python3 -I packaging/repo_index.py pkg-info out/wheelguard-"$ver"-1-x86_64.pkg.tar.xz)" = "wheelguard $ver-1 x86_64"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: arch
+          path: out/*.pkg.tar.xz
+          if-no-files-found: error
+          retention-days: 7   # long enough to download one and try it on a real desktop
+
+  # The Arch package on a fresh Arch: install, check, remove, check.
+  arch-test:
+    needs: [arch]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: archlinux@sha256:375a401bb3c6376b37f40b6dfa25067db37ec78d0b7af67ae6315f43a0184a9d  # pinned; bump on purpose
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: packaging
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: arch
+          path: out
+      - name: Installs on Arch
+        # The file just built, not signed yet: pacman -U takes a local file as it is.
+        run: |
+          pacman -Syu --noconfirm >/dev/null
+          pacman -U --noconfirm out/wheelguard-*-x86_64.pkg.tar.xz >/dev/null
+          bash packaging/package-smoke.sh | tee smoke.log
+          grep -q 'wheelguard-daemon --help runs' smoke.log   # the check must not be skipped
+          pacman -R --noconfirm wheelguard >/dev/null
+          bash packaging/package-smoke.sh --removed    # nothing of it is left
+
+  # The README's one-line install commands, run for real: each on a fresh copy of its
+  # Linux, against a repository signed with a throwaway key and served on the runner
+  # (packaging/install-line-test.sh). A key with another fingerprint must be refused, the
+  # package must install with every signature checked, and the package manager must be
+  # left able to fetch updates.
+  install-line:
+    name: install line (${{ matrix.kind }})
+    needs: [rpm-test, deb-test, arch-test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kind: dnf
+            artifact: rpm
+            file: "out/wheelguard-[0-9]*.x86_64.rpm"
+            image: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c  # pinned; bump on purpose
+            tools: dnf install -y -q --setopt=install_weak_deps=False sudo gnupg2 rpm-sign createrepo_c python3 curl gawk systemd
+          - kind: apt
+            artifact: deb
+            file: "out/wheelguard_*_amd64.deb"
+            image: ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd  # pinned; bump on purpose
+            tools: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sudo gnupg python3 curl wget ca-certificates
+          - kind: pacman
+            artifact: arch
+            file: "out/wheelguard-*-x86_64.pkg.tar.xz"
+            image: archlinux@sha256:375a401bb3c6376b37f40b6dfa25067db37ec78d0b7af67ae6315f43a0184a9d  # pinned; bump on purpose
+            tools: pacman -Syu --noconfirm --needed sudo gnupg python curl
+    container: ${{ matrix.image }}
+    permissions:
+      contents: read
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Tools
+        env:
+          TOOLS: ${{ matrix.tools }}
+        run: bash -c "$TOOLS" >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            packaging
+            README.md
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: out
+      - name: The README's install line works
+        env:
+          KIND: ${{ matrix.kind }}
+          FILE: ${{ matrix.file }}
+        run: |
+          # shellcheck disable=SC2086
+          bash packaging/install-line-test.sh "$KIND" $FILE

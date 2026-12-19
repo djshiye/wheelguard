@@ -24,8 +24,8 @@ Item {
         var list = pulses
         if (held && kind !== "hold") {
             // Resolution of a held tick: update the existing amber pulse in place.
-            for (var i = list.length - 1; i >= 0; i--) {
-                var q = list[i]
+            for (let i = list.length - 1; i >= 0; i--) {
+                let q = list[i]
                 if (q.kind === "hold" && q.sign === sign) {
                     q.kind = kind
                     q.resolved = now
@@ -91,10 +91,10 @@ Item {
             // time grid, scrolling with the data
             var phase = now % 1000
             ctx.lineWidth = 1
-            for (var k = 0; k * 1000 < root.windowMs + 1000; k++) {
-                var gxp = nx - (phase + k * 1000) * ppm
+            for (let k = 0; k * 1000 < root.windowMs + 1000; k++) {
+                let gxp = nx - (phase + k * 1000) * ppm
                 if (gxp < gx || gxp > nx) continue
-                var fade = Math.min(1, (gxp - gx) / 60)
+                let fade = Math.min(1, (gxp - gx) / 60)
                 ctx.strokeStyle = rgba(Theme.text, 0.045 * fade)
                 ctx.beginPath(); ctx.moveTo(Math.round(gxp) + 0.5, 14); ctx.lineTo(Math.round(gxp) + 0.5, H - 14); ctx.stroke()
             }
@@ -118,22 +118,22 @@ Item {
             // pulses (oldest first)
             var list = root.pulses
             var keep = []
-            for (var i = 0; i < list.length; i++) {
-                var p = list[i]
-                var age = now - p.born
+            for (let i = 0; i < list.length; i++) {
+                let p = list[i]
+                let age = now - p.born
                 if (age > root.windowMs + 200) continue
                 if (p.kind === "hold" && age > 800) p.kind = "emit"   // never left dangling if a release was missed
                 keep.push(p)
-                var x = nx - age * ppm
-                var y = p.sign > 0 ? upY : downY
-                var edge = Math.max(0, Math.min(1, (x - gx) / 70))
+                let x = nx - age * ppm
+                let y = p.sign > 0 ? upY : downY
+                let edge = Math.max(0, Math.min(1, (x - gx) / 70))
                 if (edge <= 0) continue
-                var a = edge * (1 - 0.25 * age / root.windowMs)
-                var birth = Math.min(1, age / 240)
-                var ease = 1 - Math.pow(1 - birth, 3)
-                var flare = 1 - ease
-                var r = 4.6 * (0.45 + 0.55 * ease)
-                var res = p.resolved ? Math.min(1, (now - p.resolved) / 260) : 1
+                let a = edge * (1 - 0.25 * age / root.windowMs)
+                let birth = Math.min(1, age / 240)
+                let ease = 1 - Math.pow(1 - birth, 3)
+                let flare = 1 - ease
+                let r = 4.6 * (0.45 + 0.55 * ease)
+                let res = p.resolved ? Math.min(1, (now - p.resolved) / 260) : 1
 
                 if (p.resolved && res < 1) {
                     // fading amber "held" glow that resolves into the final colour
@@ -141,32 +141,32 @@ Item {
                 }
 
                 if (p.kind === "hold") {
-                    var pulse = 1 + 0.12 * Math.sin(age / 55)
+                    let pulse = 1 + 0.12 * Math.sin(age / 55)
                     drawGlow(ctx, x, y, 16 * pulse, Theme.amber, 0.55 * a)
                     ctx.fillStyle = rgba(Theme.amber, a)
                     ctx.beginPath(); ctx.arc(x, y, r * pulse, 0, 2 * Math.PI); ctx.fill()
                     // timer ring running down the hold window
-                    var frac = Math.max(0, 1 - age / Math.max(1, root.holdMs * 1.6))
+                    let frac = Math.max(0, 1 - age / Math.max(1, root.holdMs * 1.6))
                     ctx.strokeStyle = rgba(Theme.amber, 0.9 * a)
                     ctx.lineWidth = 1.6
                     ctx.beginPath(); ctx.arc(x, y, 9, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * frac); ctx.stroke()
                 } else if (p.kind === "drop") {
-                    var ar = a * res
+                    let ar = a * res
                     drawGlow(ctx, x, y, 16 + 10 * flare, Theme.coral, (0.42 + 0.4 * flare) * ar)
                     ctx.strokeStyle = rgba(Theme.coral, ar)
                     ctx.lineWidth = 1.8
                     ctx.beginPath(); ctx.arc(x, y, r + 1.4, 0, 2 * Math.PI); ctx.stroke()
-                    var s = 2.6 * (0.5 + 0.5 * ease)
+                    let s = 2.6 * (0.5 + 0.5 * ease)
                     ctx.beginPath()
                     ctx.moveTo(x - s, y - s); ctx.lineTo(x + s, y + s)
                     ctx.moveTo(x + s, y - s); ctx.lineTo(x - s, y + s)
                     ctx.stroke()
                 } else {
-                    var ap = a * res
+                    let ap = a * res
                     drawGlow(ctx, x, y, 13 + 12 * flare, Theme.accentA, (0.30 + 0.5 * flare) * ap)
-                    var bw = 3.4 * (0.5 + 0.5 * ease)
-                    var bh = 24 * (0.35 + 0.65 * ease)
-                    var cg = ctx.createLinearGradient(0, y - bh / 2, 0, y + bh / 2)
+                    let bw = 3.4 * (0.5 + 0.5 * ease)
+                    let bh = 24 * (0.35 + 0.65 * ease)
+                    let cg = ctx.createLinearGradient(0, y - bh / 2, 0, y + bh / 2)
                     cg.addColorStop(0, rgba(p.sign > 0 ? Theme.accentB : Theme.accentA, ap))
                     cg.addColorStop(1, rgba(p.sign > 0 ? Theme.accentA : Theme.accentB, ap))
                     ctx.strokeStyle = cg
