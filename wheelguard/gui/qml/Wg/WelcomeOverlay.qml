@@ -29,7 +29,7 @@ Item {
 
     // Keyboard focus never leaves the open overlay: Tab wraps from its last control to its first.
     function inside(item) {
-        for (var p = item; p; p = p.parent)
+        for (let p = item; p; p = p.parent)
             if (p === root)
                 return true
         return false

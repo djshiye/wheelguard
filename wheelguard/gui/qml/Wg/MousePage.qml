@@ -21,7 +21,7 @@ Item {
     function has(f) { return feat.indexOf(f) >= 0 }
     readonly property var stageNumbers: {
         var out = []
-        for (var i = 1; i <= mouse.maxStages; ++i) out.push("" + i)
+        for (let i = 1; i <= mouse.maxStages; ++i) out.push("" + i)
         return out
     }
     readonly property string countWord: ["zero", "one", "two", "three", "four", "five", "six"][mouse.maxStages] || ("" + mouse.maxStages)
@@ -47,7 +47,7 @@ Item {
 
     function isEdited(key) { return edited.indexOf(key) >= 0 }
     function anyEdited(prefix) {
-        for (var i = 0; i < edited.length; ++i) if (edited[i].indexOf(prefix) === 0) return true
+        for (let i = 0; i < edited.length; ++i) if (edited[i].indexOf(prefix) === 0) return true
         return false
     }
     function stageLinked(i) {
@@ -67,7 +67,7 @@ Item {
     function setUnlinked(i, un) { var u = Object.assign({}, unlinked); u[i] = un; unlinked = u }
     function lodModel() {
         var out = [], src = v.glass ? mouse.lodGlassMm : mouse.lodNormalMm
-        for (var i = 0; i < src.length; ++i) out.push(src[i].toFixed(1))
+        for (let i = 0; i < src.length; ++i) out.push(src[i].toFixed(1))
         return out
     }
     function lodIndex() { return v.glass ? mouse.lodGlassCodes.indexOf(v.lod) : (v.lod >= 0 && v.lod <= 10 ? v.lod : -1) }

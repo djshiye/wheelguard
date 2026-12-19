@@ -5,8 +5,9 @@
 # every signature checked, the newest release is what the site serves, and the package
 # manager is left able to fetch updates.
 #
-# It runs by itself each time the website has been published (after a release is signed),
-# by hand from the Actions tab, and on a pull request that changes this test.
+# It runs by itself each time the website has been published (after a release is signed), and
+# by hand from the Actions tab. Not on pull requests: it tests what the website serves now,
+# which a pull request can't change.
 name: Live install lines
 
 on:
@@ -14,11 +15,6 @@ on:
     workflows: ["Repositories"]
     types: [completed]
   workflow_dispatch:
-  pull_request:
-    paths:
-      - "packaging/install-line-test.sh"
-      - "packaging/package-smoke.sh"
-      - ".github/workflows/live-install.yml"
 
 permissions:
   contents: read
