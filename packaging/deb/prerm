@@ -9,4 +9,8 @@ if [ "$1" = remove ]; then
         systemctl --user -M "$user@" stop wheelguard.service >/dev/null 2>&1 || :
     done
 fi
+case "$1" in remove|upgrade|deconfigure)
+    # Bytecode Python wrote while the app ran as root (no package owns it), so the folder can go.
+    find /usr/share/wheelguard -depth -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || : ;;
+esac
 exit 0

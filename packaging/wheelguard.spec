@@ -101,6 +101,8 @@ fi
 
 %preun
 %systemd_user_preun wheelguard.service
+# Bytecode Python wrote while the app ran as root (no package owns it), so the folder can go.
+find /usr/share/wheelguard -depth -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || :
 
 %postun
 %systemd_user_postun_with_restart wheelguard.service

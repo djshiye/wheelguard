@@ -31,7 +31,17 @@ post_upgrade() {
     _start_for_logged_in restart
 }
 
+_drop_bytecode() {
+    # Bytecode Python wrote while the app ran as root (no package owns it), so the folder can go.
+    find /usr/share/wheelguard -depth -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || :
+}
+
+pre_upgrade() {
+    _drop_bytecode
+}
+
 pre_remove() {
+    _drop_bytecode
     # Off for future logins, and stopped for everyone logged in now.
     systemctl --global disable wheelguard.service >/dev/null 2>&1 || :
     for unit in $(systemctl list-units 'user@*.service' --state=running --no-legend --plain 2>/dev/null | cut -d' ' -f1); do
