@@ -1,0 +1,9 @@
+# Only the wheelguard package is ever taken from the Wheelguard repository,
+# whatever else appears there.
+Package: *
+Pin: release o=Wheelguard
+Pin-Priority: -1
+
+Package: wheelguard
+Pin: release o=Wheelguard
+Pin-Priority: 500

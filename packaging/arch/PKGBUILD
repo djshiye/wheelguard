@@ -1,0 +1,35 @@
+# Wheelguard for Arch Linux. Built by the Release workflow and served, signed with
+# Dino's own key, from the pacman repository at https://djshiye.github.io/wheelguard/arch
+pkgname=wheelguard
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Scroll bounce filter and advanced settings for gaming mice, with a panel icon for GNOME Shell"
+# The service is a compiled program: this package is for one kind of PC only.
+arch=('x86_64')
+url="https://github.com/djshiye/wheelguard"
+license=('MIT')
+# GNOME 51 is the one supported GNOME. Arch's gnome-shell carries an epoch (1:51.1-1), and pacman compares
+# the epoch first, so it has to be written here too: without it any version would pass.
+# pyside6 brings Qt for Python; qt6-declarative has the QML modules, qt6-wayland the Wayland plugin and
+# qt6-svg the SVG plugin for the icons.
+depends=('gnome-shell>=1:51' 'glib2' 'python' 'python-evdev' 'pyside6' 'qt6-declarative' 'qt6-svg' 'qt6-wayland'
+         'polkit' 'hicolor-icon-theme')
+makedepends=('rust' 'gcc')
+backup=('etc/xdg/autostart/io.github.djshiye.Wheelguard.desktop')
+options=('!debug' '!strip')
+install=wheelguard.install
+source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver/$pkgname-$pkgver.tar.gz")
+sha256sums=('@SHA256@')
+
+build() {
+    cd "$pkgname-$pkgver"
+    # The one crate (libc) is vendored in rust/vendor: no network.
+    sh packaging/build.sh
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+    # The same script the Fedora and Ubuntu packages use, so all three install the same files.
+    sh packaging/install-tree.sh "$PWD" "$pkgdir"
+    install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md PROTOCOL.md
+}

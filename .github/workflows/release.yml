@@ -1,0 +1,153 @@
+# Builds the three packages (packages.yml: Fedora, Ubuntu and Arch, each installed on its own
+# Linux first) and, only when all of them passed, makes the GitHub release: either when a
+# version tag (v1.2.3) is pushed or when run by hand from the Actions tab (that run tags the
+# commit with the version in wheelguard/__init__.py).
+#
+# The release is made as a DRAFT, so nobody can install the unsigned packages from the
+# release page. The packages are not signed here: Dino signs them on their own PC with
+# `wheelguard-sign` (docs/SIGNING.md), which then publishes the draft and starts the
+# "Repositories" workflow (repo.yml) that publishes the repositories for `sudo dnf upgrade`,
+# `apt upgrade` and `pacman -Syu`. Each package gets a GitHub build provenance attestation
+# here, and wheelguard-sign signs only packages whose attestation says this workflow built them
+# from a commit on main. There is no signing key in GitHub, ever.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+# Two releases at once would fight over the same tag and files; the second waits.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  # Before anything is built: only main may ship, and the version must agree everywhere.
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0   # main's history, for the check below
+
+      - name: Only from main
+        # Only main may ship. A hand-started run tags and publishes whatever it runs on,
+        # so it must run on main; a pushed v* tag must point at a commit that is on main.
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "Run the release from main, not $GITHUB_REF"
+            exit 1
+          fi
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "$GITHUB_SHA ($GITHUB_REF) is not on main"; exit 1; }
+
+      - name: Version
+        id: version
+        # The version is the one in wheelguard/__init__.py. The service's Cargo.toml, the extension's
+        # metadata.json, the spec and the AppStream file say it again (version.sh stops unless they
+        # all agree), and a tag must say it too.
+        run: |
+          ver="$(sh packaging/version.sh)"
+          case "$ver" in ''|*[!0-9.]*) echo "bad version: $ver"; exit 1 ;; esac
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            test "${GITHUB_REF_NAME#v}" = "$ver" || { echo "tag $GITHUB_REF_NAME but the version is $ver"; exit 1; }
+          fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+
+  # The checks of every push (ci.yml): lint, unit tests, the Rust service on three distributions.
+  checks:
+    needs: [check]
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  # The three packages (packages.yml), each installed on its own Linux first.
+  packages:
+    needs: [check]
+    uses: ./.github/workflows/packages.yml
+    permissions:
+      contents: read
+
+  # The last step: needs everything above. Puts the packages together, records where they
+  # came from, and makes the draft release.
+  release:
+    needs: [check, checks, packages]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write      # create the tag and the draft release, and upload the packages
+      id-token: write      # build provenance: a short-lived Sigstore certificate for this run
+      attestations: write  # build provenance: store the attestations with the repository
+    env:
+      VER: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: rpm
+          path: out
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: deb
+          path: out
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: arch
+          path: out
+
+      - name: Fixed names and checksums
+        run: |
+          case "$VER" in ''|*[!0-9.]*) echo "bad version: $VER"; exit 1 ;; esac
+          cd out
+          # Exactly one package of each kind, for the version in wheelguard/__init__.py.
+          test "$(ls | wc -l)" -eq 3
+          # Fixed names, so .../releases/latest/download/wheelguard.x86_64.rpm always works.
+          cp wheelguard-"$VER"-*.x86_64.rpm wheelguard.x86_64.rpm
+          cp wheelguard_"$VER"-1_amd64.deb wheelguard.amd64.deb
+          cp wheelguard-"$VER"-1-x86_64.pkg.tar.xz wheelguard.x86_64.pkg.tar.xz
+          sha256sum -- *.rpm *.deb *.pkg.tar.xz > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Build provenance
+        # Signed proof (Sigstore, stored with the repository) that this workflow built each
+        # package from this commit. wheelguard-sign checks it before it signs anything.
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-path: |
+            out/*.rpm
+            out/*.deb
+            out/*.pkg.tar.xz
+
+      - name: Draft release
+        # A draft: it is public only after wheelguard-sign has checked, signed and
+        # uploaded the packages (it publishes the draft itself). The tag is made here, with
+        # this workflow's token, which starts no workflow: a tag made while the signer
+        # publishes the draft would start this one again.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v$VER"
+          if on_tag="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha 2>/dev/null)"; then
+            [ "$on_tag" = "$GITHUB_SHA" ] || { echo "$TAG is at $on_tag, not at $GITHUB_SHA"; exit 1; }
+          else
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" >/dev/null
+          fi
+          # SHA256SUMS goes up last, on its own: the signer on Dino's PC starts as soon as it
+          # sees it, and must then find every package it lists.
+          packages=()
+          for f in out/*; do [ "$f" = out/SHA256SUMS ] || packages+=("$f"); done
+          gh release create "$TAG" "${packages[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "Wheelguard $VER" --notes "How to install on Fedora, Ubuntu and Arch: https://github.com/djshiye/wheelguard#install. After that, your normal system update (dnf upgrade, apt upgrade or pacman -Syu) brings each new version."
+          gh release upload "$TAG" out/SHA256SUMS --repo "$GITHUB_REPOSITORY"

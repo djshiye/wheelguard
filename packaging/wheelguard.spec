@@ -1,6 +1,6 @@
 %global app_id io.github.djshiye.Wheelguard
 %global shell_ext wheelguard@djshiye.github.io
-# One package for every Fedora: the app lives in %{_datadir}/%{name} (not in a
+# One package for every Fedora: the app lives in /usr/share/wheelguard (not in a
 # python3.X site-packages) and runs on the system's /usr/bin/python3, so nothing
 # may pin a Python version. Nothing should generate one; this is the safety net.
 # The background service is a Rust program built from rust/ with the crates
@@ -9,18 +9,19 @@
 %global __brp_python_bytecompile %{nil}
 # The service binary is built stripped (rust/Cargo.toml): no debuginfo package.
 %global debug_package %{nil}
+%global _build_id_links none
 
 Name:           wheelguard
 Version:        1.15.0
-# CI appends .<commit count> so every build from main is a newer release.
-Release:        1%{?release_suffix}%{?dist}
+Release:        1%{?dist}
 Summary:        Scroll bounce filter, advanced mouse settings and Glorious keyboard controls
 
 License:        MIT
 URL:            https://github.com/djshiye/wheelguard
+# git archive of the repository, with the prefix wheelguard-<version>/
 Source0:        %{name}-%{version}.tar.gz
-# The public package signing key; CI exports it from the signing secret.
-Source1:        RPM-GPG-KEY-djshiye
+# The service is a compiled program: this package is for one kind of PC only.
+ExclusiveArch:  x86_64
 BuildRequires:  python3
 BuildRequires:  rust >= 1.93
 BuildRequires:  cargo
@@ -31,7 +32,15 @@ BuildRequires:  desktop-file-utils
 BuildRequires:  appstream
 BuildRequires:  systemd-rpm-macros
 
+# GNOME 51 is the one supported GNOME (Fedora 45). Older ones stay out here; the panel
+# extension's metadata.json is what keeps it off a GNOME it was not tested with.
+Requires:       gnome-shell >= 51
 Requires:       python3-pyside6
+# the QML modules the app loads (QtQuick, Controls, Layouts, Shapes, Window), Qt's Wayland
+# plugin (GNOME 51 is a Wayland desktop) and the SVG plugin for its icons
+Requires:       qt6-qtdeclarative
+Requires:       qt6-qtwayland
+Requires:       qt6-qtsvg
 # only for the previous (Python) service, kept for one release behind WHEELGUARD_DAEMON=python
 Requires:       python3-evdev
 Requires:       hicolor-icon-theme
@@ -55,48 +64,16 @@ Not affiliated with Endgame Gear, Logitech or Razer.
 %autosetup -n %{name}-%{version}
 
 %build
-cd rust
-export RUSTFLAGS="%{?build_rustflags}"
-cargo build --release --frozen
+sh packaging/build.sh
 
 %install
-# The whole package tree, including gui/qml (with its qmldir) and any hw/ modules.
-install -d %{buildroot}%{_datadir}/%{name}
-cp -r wheelguard %{buildroot}%{_datadir}/%{name}/
-find %{buildroot}%{_datadir}/%{name} -name __pycache__ -prune -exec rm -rf {} +
-find %{buildroot}%{_datadir}/%{name} -type d -exec chmod 0755 {} +
-find %{buildroot}%{_datadir}/%{name} -type f -exec chmod 0644 {} +
-
-install -d %{buildroot}%{_bindir} %{buildroot}%{_libexecdir}
-printf '#!/usr/bin/python3 -sP\nimport sys\nsys.path.insert(0, "%{_datadir}/%{name}")\nfrom wheelguard.gui.app import main\nsys.exit(main())\n' > %{buildroot}%{_bindir}/wheelguard-settings
-# The service (Rust). The previous Python service stays installed for one release as a fallback:
-# WHEELGUARD_DAEMON=python in the service's environment runs it instead (see README).
-install -pm 0755 rust/target/release/wheelguard-daemon %{buildroot}%{_libexecdir}/wheelguard-daemon
-printf '#!/usr/bin/python3 -sP\nimport sys\nsys.argv[0] = "%{_libexecdir}/wheelguard-daemon"\nsys.path.insert(0, "%{_datadir}/%{name}")\nfrom wheelguard.daemon import main\nsys.exit(main())\n' > %{buildroot}%{_libexecdir}/wheelguard-daemon-python
-chmod 0755 %{buildroot}%{_bindir}/wheelguard-settings %{buildroot}%{_libexecdir}/wheelguard-daemon-python
-
-# "Allow this mouse": the one root helper (run through pkexec) and its polkit action.
-install -pm 0755 build-aux/wheelguard-allow-mouse %{buildroot}%{_libexecdir}/wheelguard-allow-mouse
-install -Dpm 0644 build-aux/%{app_id}.policy %{buildroot}%{_datadir}/polkit-1/actions/%{app_id}.policy
-
-install -Dpm 0644 build-aux/wheelguard.service %{buildroot}%{_userunitdir}/wheelguard.service
-install -Dpm 0644 build-aux/80-wheelguard.preset %{buildroot}%{_userpresetdir}/80-wheelguard.preset
-install -Dpm 0644 build-aux/70-wheelguard.rules %{buildroot}%{_udevrulesdir}/70-wheelguard.rules
-install -Dpm 0755 build-aux/wheelguard-gmmk-check %{buildroot}%{_udevrulesdir}/../wheelguard-gmmk-check
-install -Dpm 0755 build-aux/wheelguard-glorious-check %{buildroot}%{_udevrulesdir}/../wheelguard-glorious-check
-install -Dpm 0644 build-aux/%{app_id}.desktop %{buildroot}%{_datadir}/applications/%{app_id}.desktop
-install -Dpm 0644 build-aux/%{app_id}-autostart.desktop %{buildroot}%{_sysconfdir}/xdg/autostart/%{app_id}.desktop
-install -Dpm 0644 build-aux/%{app_id}.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/%{app_id}.svg
-install -Dpm 0644 build-aux/%{app_id}.metainfo.xml %{buildroot}%{_metainfodir}/%{app_id}.metainfo.xml
-# The panel icon: a GNOME Shell extension (enabled for the user at the next login by `wheelguard-settings --tray`).
-install -d %{buildroot}%{_datadir}/gnome-shell/extensions/%{shell_ext}/icons
-install -pm 0644 build-aux/gnome-extension/{metadata.json,extension.js,stylesheet.css} %{buildroot}%{_datadir}/gnome-shell/extensions/%{shell_ext}/
-install -pm 0644 build-aux/gnome-extension/icons/*.svg %{buildroot}%{_datadir}/gnome-shell/extensions/%{shell_ext}/icons/
-# The app loads its header/About logo from next to its gui files; point that at the themed icon.
-ln -s ../../../icons/hicolor/scalable/apps/%{app_id}.svg %{buildroot}%{_datadir}/%{name}/wheelguard/gui/%{app_id}.svg
-# The DNF repository definition and its signing key, so the repository keeps itself configured.
-install -Dpm 0644 build-aux/%{name}.repo %{buildroot}%{_sysconfdir}/yum.repos.d/%{name}.repo
-install -Dpm 0644 %{SOURCE1} %{buildroot}%{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-djshiye-%{name}
+# The same script the Ubuntu and Arch packages use, so all three install the same files.
+sh packaging/install-tree.sh "$PWD" %{buildroot}
+# Where `dnf upgrade` finds new versions, and the public key its packages are signed with.
+install -Dpm 0644 packaging/%{name}.repo %{buildroot}%{_sysconfdir}/yum.repos.d/%{name}.repo
+install -Dpm 0644 packaging/RPM-GPG-KEY-%{name} %{buildroot}%{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-%{name}
+install -d %{buildroot}%{_docdir}/%{name}
+install -pm 0644 README.md PROTOCOL.md %{buildroot}%{_docdir}/%{name}/
 
 %check
 desktop-file-validate %{buildroot}%{_datadir}/applications/%{app_id}.desktop
@@ -104,7 +81,7 @@ desktop-file-validate %{buildroot}%{_sysconfdir}/xdg/autostart/%{app_id}.desktop
 appstreamcli validate --no-net --explain %{buildroot}%{_metainfodir}/%{app_id}.metainfo.xml
 PYTHONPATH=%{buildroot}%{_datadir}/%{name} /usr/bin/python3 -c "import wheelguard.core, wheelguard.config, wheelguard.frames, wheelguard.control, wheelguard.ipc, wheelguard.clicklock, wheelguard.hotplug, wheelguard.hw.drivers"
 %{buildroot}%{_libexecdir}/wheelguard-daemon --help > /dev/null
-(cd rust && cargo test --release --frozen --lib)
+(cd rust && cargo test --release --frozen --offline --lib)
 
 %post
 %systemd_user_post wheelguard.service
@@ -134,8 +111,8 @@ if [ $1 -eq 0 ]; then
 fi
 
 %files
-%license LICENSE
-%doc README.md PROTOCOL.md
+%license %{_licensedir}/%{name}/LICENSE
+%doc %{_docdir}/%{name}
 %{_datadir}/%{name}/
 %{_bindir}/wheelguard-settings
 %{_libexecdir}/wheelguard-daemon
@@ -145,18 +122,17 @@ fi
 %{_userunitdir}/wheelguard.service
 %{_userpresetdir}/80-wheelguard.preset
 %{_udevrulesdir}/70-wheelguard.rules
-%{_udevrulesdir}/../wheelguard-gmmk-check
-%{_udevrulesdir}/../wheelguard-glorious-check
+%{_prefix}/lib/udev/wheelguard-gmmk-check
+%{_prefix}/lib/udev/wheelguard-glorious-check
 %{_datadir}/applications/%{app_id}.desktop
 %config(noreplace) %{_sysconfdir}/xdg/autostart/%{app_id}.desktop
 %{_datadir}/icons/hicolor/scalable/apps/%{app_id}.svg
 %{_metainfodir}/%{app_id}.metainfo.xml
 %{_datadir}/gnome-shell/extensions/%{shell_ext}/
-# Plain %%config, not noreplace: an upgrade replaces an older hand-added copy
-# (saved as .rpmorig/.rpmsave), which is how users of the old per-Fedora
-# repository move to the signed one.
+# Plain %%config, not noreplace: an upgrade replaces an older copy (saved as
+# .rpmorig/.rpmsave), which is how installs of the earlier repository move to this one.
 %config %{_sysconfdir}/yum.repos.d/%{name}.repo
-%{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-djshiye-%{name}
+%{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-%{name}
 
 %changelog
 * Fri Dec 11 2026 Dino Klisura <115914552+djshiye@users.noreply.github.com> - 1.15.0-1

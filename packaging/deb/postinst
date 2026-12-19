@@ -1,0 +1,52 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+    # The apt source that `apt upgrade` updates from, and the pin that lets only
+    # wheelguard through. They are not conffiles, so `apt remove` can take them away
+    # together with the key they name. The rules:
+    #  - a file with the same entries as ours (comments aside, such as the one made by
+    #    hand from the README before the first install) is kept up to date with ours;
+    #  - a file you changed (or turned off with "Enabled: no") is left as you made it;
+    #  - a missing file is only put back at the first install or where we took it away
+    #    ourselves (an earlier `apt remove`): a file you deleted stays deleted.
+    removed_mark=/var/lib/wheelguard/apt-entry-removed
+    entries() { sed -e 's/[[:space:]]*$//' -e '/^#/d' -e '/^$/d' "$1"; }
+    for pair in sources.list.d/wheelguard.sources preferences.d/wheelguard.pref; do
+        f="/etc/apt/$pair"
+        new="/usr/share/wheelguard/apt/${pair#*/}"
+        if [ -L "$f" ] || { [ -e "$f" ] && ! [ -f "$f" ]; }; then
+            :                                   # something unusual there: not ours to touch
+        elif [ -f "$f" ]; then
+            if [ "$(entries "$f")" = "$(entries "$new")" ] && ! cmp -s "$f" "$new"; then
+                install -m644 "$new" "$f"
+            fi
+        elif [ -z "${2:-}" ] || [ -e "$removed_mark" ]; then
+            install -Dm644 "$new" "$f"
+        fi
+    done
+    rm -f "$removed_mark"
+    rmdir /var/lib/wheelguard 2>/dev/null || :
+fi
+if [ "$1" = configure ]; then
+    # The udev rules now, so the mouse, uinput and hidraw work without a reboot or replug.
+    udevadm control --reload >/dev/null 2>&1 || :
+    udevadm trigger --subsystem-match=input --subsystem-match=misc --subsystem-match=hidraw >/dev/null 2>&1 || :
+    udevadm settle --timeout=5 >/dev/null 2>&1 || :
+    # On for every future login (the shipped preset), and started for everyone logged in now.
+    systemctl --global preset wheelguard.service >/dev/null 2>&1 || :
+    for unit in $(systemctl list-units 'user@*.service' --state=running --no-legend --plain 2>/dev/null | cut -d' ' -f1); do
+        uid=${unit#user@}; uid=${uid%%.service}
+        user=$(id -nu "$uid" 2>/dev/null) || continue
+        if [ -n "${2:-}" ]; then
+            # An upgrade (also from the old Elite package): re-read the units first, so a
+            # changed unit or drop-in applies now, not at the next login.
+            systemctl --user -M "$user@" daemon-reload >/dev/null 2>&1 || :
+            systemctl --user -M "$user@" try-restart wheelguard.service >/dev/null 2>&1 || :
+        else
+            systemctl --user -M "$user@" start wheelguard.service >/dev/null 2>&1 || :
+        fi
+    done
+fi
+command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q /usr/share/icons/hicolor 2>/dev/null || :
+command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q /usr/share/applications 2>/dev/null || :
+exit 0

@@ -1,0 +1,48 @@
+# The pacman repository and its key are not set up by this package: pacman does not let a
+# package edit /etc/pacman.conf. The install command in the README does it (it checks the
+# key's fingerprint first). pacman's own hooks refresh the icon and desktop caches.
+
+_start_for_logged_in() {
+    # $1: "start" for a first install, "restart" for an upgrade
+    # The udev rules now, so the mouse, uinput and hidraw work without a reboot or replug.
+    udevadm control --reload >/dev/null 2>&1 || :
+    udevadm trigger --subsystem-match=input --subsystem-match=misc --subsystem-match=hidraw >/dev/null 2>&1 || :
+    udevadm settle --timeout=5 >/dev/null 2>&1 || :
+    # On for every future login (the shipped preset), and started for everyone logged in now.
+    systemctl --global preset wheelguard.service >/dev/null 2>&1 || :
+    for unit in $(systemctl list-units 'user@*.service' --state=running --no-legend --plain 2>/dev/null | cut -d' ' -f1); do
+        uid=${unit#user@}; uid=${uid%%.service}
+        user=$(id -nu "$uid" 2>/dev/null) || continue
+        if [ "$1" = restart ]; then
+            # Re-read the units first, so a changed unit applies now, not at the next login.
+            systemctl --user -M "$user@" daemon-reload >/dev/null 2>&1 || :
+            systemctl --user -M "$user@" try-restart wheelguard.service >/dev/null 2>&1 || :
+        else
+            systemctl --user -M "$user@" start wheelguard.service >/dev/null 2>&1 || :
+        fi
+    done
+}
+
+post_install() {
+    _start_for_logged_in start
+}
+
+post_upgrade() {
+    _start_for_logged_in restart
+}
+
+pre_remove() {
+    # Off for future logins, and stopped for everyone logged in now.
+    systemctl --global disable wheelguard.service >/dev/null 2>&1 || :
+    for unit in $(systemctl list-units 'user@*.service' --state=running --no-legend --plain 2>/dev/null | cut -d' ' -f1); do
+        uid=${unit#user@}; uid=${uid%%.service}
+        user=$(id -nu "$uid" 2>/dev/null) || continue
+        systemctl --user -M "$user@" stop wheelguard.service >/dev/null 2>&1 || :
+    done
+}
+
+post_remove() {
+    # Take back the access given with "Allow this mouse".
+    rm -f /etc/udev/rules.d/71-wheelguard-allowed-mice.rules
+    udevadm control --reload >/dev/null 2>&1 || :
+}

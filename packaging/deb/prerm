@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+if [ "$1" = remove ]; then
+    # Off for future logins, and stopped for everyone logged in now (never on an upgrade).
+    systemctl --global disable wheelguard.service >/dev/null 2>&1 || :
+    for unit in $(systemctl list-units 'user@*.service' --state=running --no-legend --plain 2>/dev/null | cut -d' ' -f1); do
+        uid=${unit#user@}; uid=${uid%%.service}
+        user=$(id -nu "$uid" 2>/dev/null) || continue
+        systemctl --user -M "$user@" stop wheelguard.service >/dev/null 2>&1 || :
+    done
+fi
+exit 0

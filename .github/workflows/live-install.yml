@@ -1,0 +1,94 @@
+# Runs the README's three install lines exactly as written, each on a clean copy of its
+# Linux, against the published website and the real signing key. The package tests
+# (packages.yml) prove a package before it is released, with a throwaway key and a test
+# site; this proves what people really get after a release: the line installs Wheelguard with
+# every signature checked, the newest release is what the site serves, and the package
+# manager is left able to fetch updates.
+#
+# It runs by itself each time the website has been published (after a release is signed),
+# by hand from the Actions tab, and on a pull request that changes this test.
+name: Live install lines
+
+on:
+  workflow_run:
+    workflows: ["Repositories"]
+    types: [completed]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "packaging/install-line-test.sh"
+      - "packaging/package-smoke.sh"
+      - ".github/workflows/live-install.yml"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: live-install-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The version the site must serve: the newest published release.
+  version:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.latest.outputs.version }}
+    steps:
+      - name: Newest published release
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          case "$tag" in v[0-9]*) ;; *) echo "no published release: '$tag'"; exit 1 ;; esac
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "The site must serve Wheelguard ${tag#v}"
+
+  install:
+    name: README line (${{ matrix.kind }})
+    needs: [version]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kind: dnf
+            image: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c  # pinned; bump on purpose
+            tools: dnf install -y -q --setopt=install_weak_deps=False sudo gnupg2 python3 curl gawk systemd
+          - kind: apt
+            image: ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd  # pinned; bump on purpose
+            tools: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sudo gnupg python3 curl wget ca-certificates
+          - kind: pacman
+            image: archlinux@sha256:375a401bb3c6376b37f40b6dfa25067db37ec78d0b7af67ae6315f43a0184a9d  # pinned; bump on purpose
+            tools: pacman -Syu --noconfirm --needed sudo gnupg python curl systemd
+    container: ${{ matrix.image }}
+    permissions:
+      contents: read
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Tools
+        env:
+          TOOLS: ${{ matrix.tools }}
+        run: bash -c "$TOOLS" >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            packaging
+            README.md
+          sparse-checkout-cone-mode: false
+      - name: The README's install line, exactly as written, against the published site
+        env:
+          KIND: ${{ matrix.kind }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: bash packaging/install-line-test.sh --live "$KIND" "$VERSION"
