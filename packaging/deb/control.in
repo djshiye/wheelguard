@@ -4,7 +4,7 @@ Architecture: @ARCH@
 Maintainer: Dino Klisura <115914552+djshiye@users.noreply.github.com>
 Installed-Size: @SIZE@
 Depends: @SHLIBS@, gnome-shell (>= 51~), python3 (>= 3.12), python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtqml, python3-pyside6.qtquick, python3-pyside6.qtquickcontrols2, python3-pyside6.qtdbus, python3-pyside6.qtnetwork, python3-pyside6.qtwidgets, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-templates, qml6-module-qtquick-layouts, qml6-module-qtquick-shapes, qml6-module-qtquick-window, libqt6waylandclient6, libqt6wlshellintegration6, qt6-svg-plugins, python3-evdev, pkexec, polkitd, libglib2.0-bin, hicolor-icon-theme
-Replaces: elite (<< 0.2.0~)
+Replaces: elite (<< 1.0~)
 Breaks: elite (<< 0.2.0~)
 Section: utils
 Priority: optional

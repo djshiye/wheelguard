@@ -162,7 +162,11 @@ class Files(unittest.TestCase):
 
     def test_the_deb_takes_over_from_the_old_elite_package(self):
         control = (PKG / "deb" / "control.in").read_text()
-        self.assertIn("Replaces: elite (<< 0.2.0~)", control)
+        # Elite 0.1 shipped Wheelguard's autostart entry as a conffile. dpkg keeps an obsolete
+        # conffile listed under the package that had it, even after Elite 0.2.0 replaced 0.1, so
+        # apt may unpack this package after elite 0.2.0 and still meet the file: Replaces covers
+        # every Elite before 1.0, Breaks only the ones that still ship Wheelguard.
+        self.assertIn("Replaces: elite (<< 1.0~)", control)
         self.assertIn("Breaks: elite (<< 0.2.0~)", control)
         self.assertIn("Architecture: @ARCH@", control)
         self.assertIn("gnome-shell (>= 51~)", control)
