@@ -192,6 +192,11 @@ jobs:
       - name: Build the site
         run: |
           cp packaging/wheelguard.repo packaging/RPM-GPG-KEY-wheelguard site/
+          # PCs set up before signing moved to Dino's PC read rpm/ with the key at
+          # RPM-GPG-KEY-djshiye: serve the same signed files there too, so they keep updating
+          # (the new package then brings its own wheelguard.repo, pointing at rpms/).
+          cp -r site/rpms site/rpm
+          cp packaging/RPM-GPG-KEY-wheelguard site/RPM-GPG-KEY-djshiye
           echo "$EVR" > site/version.txt
           # The front page: never replaces the files above or the signed repositories.
           sh packaging/build-pages.sh site "${TAG#v}"
