@@ -12,7 +12,7 @@
 %global _build_id_links none
 
 Name:           wheelguard
-Version:        1.15.0
+Version:        1.15.1
 Release:        1%{?dist}
 Summary:        Scroll bounce filter, advanced mouse settings and Glorious keyboard controls
 
@@ -135,6 +135,9 @@ fi
 %{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-%{name}
 
 %changelog
+* Sat Dec 19 2026 Dino Klisura <115914552+djshiye@users.noreply.github.com> - 1.15.1-1
+- Packages for Elite 0.2: each app installs from its own signed repository, and takes over its files from the old Elite package
+
 * Fri Dec 11 2026 Dino Klisura <115914552+djshiye@users.noreply.github.com> - 1.15.0-1
 - The background service is rewritten in Rust. It does exactly what it did before, with about a third of the processor time for every report of the mouse and a tenth of the memory (about 3 MB instead of 30 MB)
 - The previous service stays installed for this release, in case you need to go back (see the README)
