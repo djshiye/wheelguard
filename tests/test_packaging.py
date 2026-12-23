@@ -205,7 +205,7 @@ class Workflows(unittest.TestCase):
                 ref = m.group(1)
                 if ref.startswith("./"):
                     continue
-                self.assertRegex(ref, r"@[0-9a-f]{40}$", f"{name}: {ref}")
+                self.assertRegex(ref, r"@(?:[0-9a-f]{40}|[0-9a-f]{64})$", f"{name}: {ref}")
             for m in re.finditer(r"^[ \t]*(?:container|image):[ \t]*(\S+)", text, re.M):
                 if "${{" in m.group(1):
                     continue

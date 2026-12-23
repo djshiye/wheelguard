@@ -81,10 +81,22 @@ jobs:
     permissions:
       contents: read
 
+  # The new package among the other nine modules: all ten start together in a real GNOME on Fedora,
+  # Ubuntu and Arch, and nothing is released when one of them stops working. The check is Elite's
+  # (https://github.com/djshiye/Elite/tree/main/tests/smoke/all-ten), the same for all six modules. It can
+  # only read.
+  all-ten:
+    needs: [check, packages]
+    uses: djshiye/Elite/.github/workflows/all-ten.yml@0087a66a210f71866f6abb958ab239c7355753f87e7c7495618856ae205424c5
+    permissions:
+      contents: read
+    with:
+      module: wheelguard
+
   # The last step: needs everything above. Puts the packages together, records where they
   # came from, and makes the draft release.
   release:
-    needs: [check, checks, packages]
+    needs: [check, checks, packages, all-ten]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -106,6 +118,18 @@ jobs:
         with:
           name: arch
           path: out
+
+      - name: The packages are the ones that were built
+        env:
+          SUMS: |
+            ${{ needs.packages.outputs.rpm-sums }}
+            ${{ needs.packages.outputs.deb-sums }}
+            ${{ needs.packages.outputs.arch-sums }}
+        run: |
+          cd out
+          sed '/^ *$/d; s/^ *//' <<< "$SUMS" > ../sums
+          sha256sum --check --strict ../sums
+          test "$(ls | wc -l)" -eq "$(wc -l < ../sums)"
 
       - name: Fixed names and checksums
         run: |

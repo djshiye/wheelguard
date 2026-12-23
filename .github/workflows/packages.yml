@@ -13,6 +13,16 @@ name: Packages
 
 on:
   workflow_call:
+    outputs:
+      rpm-sums:
+        description: The rpm package's name and SHA-256
+        value: ${{ jobs.rpm.outputs.sums }}
+      deb-sums:
+        description: The deb package's name and SHA-256
+        value: ${{ jobs.deb.outputs.sums }}
+      arch-sums:
+        description: The arch package's name and SHA-256
+        value: ${{ jobs.arch.outputs.sums }}
   workflow_dispatch:
   pull_request:
     types: [labeled, synchronize]
@@ -43,6 +53,8 @@ jobs:
     container: ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd  # pinned; bump on purpose
     permissions:
       contents: read
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
     steps:
       - name: Tools
         run: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates python3 cargo rustc gcc libc6-dev dpkg-dev >/dev/null
@@ -68,6 +80,12 @@ jobs:
           sh packaging/build.sh
           sh packaging/deb/build-deb.sh "$ver" out
           test "$(python3 -I packaging/repo_index.py deb-info out/wheelguard_"$ver"-1_amd64.deb)" = "wheelguard $ver-1 amd64"
+      # The release job compares the packages with these before it uses them: a job's output can't be
+      # changed by another job, an uploaded file could be.
+      - id: sums
+        name: Their SHA-256 sums
+        run: |
+          { echo 'sums<<END'; (cd out && sha256sum -- *); echo END; } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: deb
@@ -122,6 +140,8 @@ jobs:
     container: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c  # pinned; bump on purpose
     permissions:
       contents: read
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
     steps:
       - name: Tools
         run: dnf install -y -q --setopt=install_weak_deps=False rpm-build cargo rust gcc python3 python3-evdev systemd-rpm-macros desktop-file-utils appstream git-core >/dev/null
@@ -150,6 +170,12 @@ jobs:
             echo "The package pins a Python version; it must run on any Fedora."
             exit 1
           fi
+      # The release job compares the packages with these before it uses them: a job's output can't be
+      # changed by another job, an uploaded file could be.
+      - id: sums
+        name: Their SHA-256 sums
+        run: |
+          { echo 'sums<<END'; (cd out && sha256sum -- *); echo END; } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: rpm
@@ -195,6 +221,8 @@ jobs:
     container: archlinux@sha256:375a401bb3c6376b37f40b6dfa25067db37ec78d0b7af67ae6315f43a0184a9d  # pinned; bump on purpose
     permissions:
       contents: read
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
     steps:
       - name: Tools
         run: pacman -Syu --noconfirm --needed base-devel git python rust gcc >/dev/null
@@ -208,6 +236,12 @@ jobs:
           ver="$(sh packaging/version.sh)"
           su builder -c "git config --global --add safe.directory '$PWD' && sh packaging/arch/build-pkg.sh '$ver' out"
           test "$(python3 -I packaging/repo_index.py pkg-info out/wheelguard-"$ver"-1-x86_64.pkg.tar.xz)" = "wheelguard $ver-1 x86_64"
+      # The release job compares the packages with these before it uses them: a job's output can't be
+      # changed by another job, an uploaded file could be.
+      - id: sums
+        name: Their SHA-256 sums
+        run: |
+          { echo 'sums<<END'; (cd out && sha256sum -- *); echo END; } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: arch
