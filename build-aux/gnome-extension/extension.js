@@ -104,8 +104,8 @@ function fileIcon(path) {
 
 const Indicator = GObject.registerClass(
 class WheelguardIndicator extends PanelMenu.Button {
-    _init(extension) {
-        super._init(0.5, 'Wheelguard', false);
+    constructor(extension) {
+        super(0.5, 'Wheelguard', false);
         this._extension = extension;
         this._state = {...EMPTY_STATE};
         this._running = false;
